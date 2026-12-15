@@ -30,6 +30,7 @@
 
 #include "rendering_device.h"
 #include "rendering_device.compat.inc"
+
 #include "beaver_render_pipeline/ResourceMetrics.h"
 
 #include "core/config/engine.h"

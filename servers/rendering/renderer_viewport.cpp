@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "renderer_viewport.h"
+
 #include "modules/modules_enabled.gen.h"
 #ifdef MODULE_GODOT_FSR_ENABLED
 #include "godot_fsr/Fsr.h"

@@ -29,8 +29,10 @@
 /**************************************************************************/
 
 #include "render_forward_clustered.h"
+
 #include "beaver_render_pipeline/Opaque.h"
 #include "beaver_render_pipeline/Temporal.h"
+
 #include "modules/modules_enabled.gen.h"
 #ifdef MODULE_GODOT_FSR_ENABLED
 #include "godot_fsr/Fsr.h"
