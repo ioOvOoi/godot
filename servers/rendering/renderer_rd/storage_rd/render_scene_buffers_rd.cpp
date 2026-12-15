@@ -30,6 +30,7 @@
 
 #include "render_scene_buffers_rd.h"
 #include "render_scene_buffers_rd.compat.inc"
+
 #include "beaver_render_pipeline/ResourceMetrics.h"
 
 #include "core/object/class_db.h"

@@ -29,9 +29,9 @@
 /**************************************************************************/
 
 #include "render_forward_clustered.h"
+
 #include "beaver_render_pipeline/Opaque.h"
 #include "beaver_render_pipeline/Temporal.h"
-#include "servers/rendering/temporal_upscaler.h"
 
 #include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
@@ -44,6 +44,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
+#include "servers/rendering/temporal_upscaler.h"
 
 #include "modules/modules_enabled.gen.h"
 

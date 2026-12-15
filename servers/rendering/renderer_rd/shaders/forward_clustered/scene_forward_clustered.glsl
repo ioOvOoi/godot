@@ -2083,15 +2083,15 @@ void fragment_shader(in SceneData scene_data) {
 
 			for (int i = 0; i < 4; i++) {
 				const vec2 neighbors[4] = vec2[](vec2(-1, 0), vec2(1, 0), vec2(0, -1), vec2(0, 1));
-				ivec2 neighbour = clamp(pixel + ivec2(neighbors[i]), ivec2(0), last_pixel);
+				ivec2 neighbor = clamp(pixel + ivec2(neighbors[i]), ivec2(0), last_pixel);
 #ifdef USE_MULTIVIEW
-				float neighbour_ang = dot(indirect_normal, normalize(texelFetch(sampler2DArray(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), ivec3(neighbour, ViewIndex), 0).xyz * 2.0 - 1.0));
+				float neighbor_ang = dot(indirect_normal, normalize(texelFetch(sampler2DArray(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), ivec3(neighbor, ViewIndex), 0).xyz * 2.0 - 1.0));
 #else // USE_MULTIVIEW
-				float neighbour_ang = dot(indirect_normal, normalize(texelFetch(sampler2D(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), neighbour, 0).xyz * 2.0 - 1.0));
+				float neighbor_ang = dot(indirect_normal, normalize(texelFetch(sampler2D(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), neighbor, 0).xyz * 2.0 - 1.0));
 #endif // USE_MULTIVIEW
-				if (neighbour_ang > closest_ang) {
-					closest_ang = neighbour_ang;
-					closest_coord = (vec2(neighbour) + 0.5) * scene_data.screen_pixel_size;
+				if (neighbor_ang > closest_ang) {
+					closest_ang = neighbor_ang;
+					closest_coord = (vec2(neighbor) + 0.5) * scene_data.screen_pixel_size;
 				}
 			}
 
@@ -2639,7 +2639,7 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef USE_MULTIVIEW
 						int sscs_layer = int(directional_lights.data[i].sscs_index) * 2 + int(ViewIndex);
 #else
-						int sscs_layer = int(directional_lights.data[i].sscs_index);
+					int sscs_layer = int(directional_lights.data[i].sscs_index);
 #endif // USE_MULTIVIEW
 						float sscs_shadow = texelFetch(sampler2DArray(sscs_buffer, SAMPLER_LINEAR_CLAMP), ivec3(ivec2(gl_FragCoord.xy), sscs_layer), 0).r;
 

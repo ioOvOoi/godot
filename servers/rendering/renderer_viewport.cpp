@@ -29,7 +29,7 @@
 /**************************************************************************/
 
 #include "renderer_viewport.h"
-#include "servers/rendering/temporal_upscaler.h"
+
 #include "beaver_render_pipeline/ResourceMetrics.h"
 
 #include "core/config/engine.h"
@@ -46,6 +46,7 @@
 #include "servers/rendering/rendering_method.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/texture_storage.h"
+#include "servers/rendering/temporal_upscaler.h"
 
 #ifndef XR_DISABLED
 #include "servers/xr/xr_interface.h"

@@ -4,6 +4,8 @@
 
 # Root
 
+/.pi/                                         @ioOvOoi
+
 /.github/                                     @godotengine/buildsystem
 /*                                            @godotengine/buildsystem
 

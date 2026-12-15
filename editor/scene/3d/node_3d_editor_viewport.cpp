@@ -30,8 +30,6 @@
 
 #include "node_3d_editor_viewport.h"
 
-#include "servers/rendering/temporal_upscaler.h"
-
 #include "core/config/project_settings.h"
 #include "core/input/input.h"
 #include "core/input/input_map.h"
@@ -78,6 +76,7 @@
 #include "scene/resources/packed_scene.h"
 #include "servers/physics_3d/physics_server_3d_types.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/temporal_upscaler.h"
 
 #ifndef PHYSICS_3D_DISABLED
 #include "servers/physics_3d/direct_states/physics_direct_space_state_3d.h"
