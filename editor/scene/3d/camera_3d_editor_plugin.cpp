@@ -126,6 +126,10 @@ Camera3DPreview::Camera3DPreview(Camera3D *p_camera) {
 }
 
 void Camera3DPreview::_project_settings_changed() {
+	if (ProjectSettings::get_singleton()->check_changed_settings_in_group("rendering/scaling_3d/")) {
+		sub_viewport->set_scaling_3d_mode(Viewport::Scaling3DMode(int(GLOBAL_GET("rendering/scaling_3d/mode"))));
+		sub_viewport->set_scaling_3d_scale(GLOBAL_GET("rendering/scaling_3d/scale"));
+	}
 	if (ProjectSettings::get_singleton()->check_changed_settings_in_group("display/window/size")) {
 		_update_sub_viewport_size();
 	}

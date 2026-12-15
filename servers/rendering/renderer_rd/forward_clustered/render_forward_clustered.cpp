@@ -31,7 +31,10 @@
 #include "render_forward_clustered.h"
 #include "beaver_render_pipeline/Opaque.h"
 #include "beaver_render_pipeline/Temporal.h"
-#include "beaver_render_pipeline/Fsr.h"
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_GODOT_FSR_ENABLED
+#include "godot_fsr/Fsr.h"
+#endif
 
 #include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
@@ -2614,8 +2617,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				exposure = luminance->get_current_luminance_buffer(rb);
 			}
 
-			RD::get_singleton()->draw_command_begin_label("FSR2");
-			RENDER_TIMESTAMP("FSR2");
+			RD::get_singleton()->draw_command_begin_label("FSR");
+			RENDER_TIMESTAMP("FSR");
 
 			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 				real_t fov = p_render_data->scene_data->cam_projection.get_fov();
@@ -2648,15 +2651,25 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				const Transform3D &cur_transform = p_render_data->scene_data->cam_transform;
 				params.reprojection = (correction * prev_proj) * prev_transform.affine_inverse() * cur_transform * (correction * cur_proj).inverse();
 
-				if (BeaverFsr::Upscale(rb->get_render_target(), v, rb->get_target_size(), params)) {
+				// SDK 回调稍后才执行，入队成功不能证明具体版本已经调度成功。
+				RD::get_singleton()->draw_command_begin_label("FSR/SDK Submit");
+#ifdef MODULE_GODOT_FSR_ENABLED
+				const bool submitted = BeaverFsr::Upscale(rb->get_render_target(), v, rb->get_target_size(), params);
+#else
+				const bool submitted = false;
+#endif
+				RD::get_singleton()->draw_command_end_label();
+				if (submitted) {
 					// 保留内置上下文，回退首帧丢弃切换前的历史。
 					if (params.context) {
 						params.context->reset_history = true;
 					}
 				} else {
+					RD::get_singleton()->draw_command_begin_label("FSR/Built-in FSR2");
 					rb_data->ensure_fsr2(fsr2_effect, v);
 					params.context = rb_data->get_fsr2_context(v);
 					fsr2_effect->upscale(params);
+					RD::get_singleton()->draw_command_end_label();
 				}
 			}
 
