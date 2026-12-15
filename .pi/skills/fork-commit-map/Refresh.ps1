@@ -23,7 +23,8 @@ try {
     gitnexus analyze --skip-agents-md --skip-skills --workers 2
     if ($LASTEXITCODE) { throw 'GitNexus 更新失败，请检查索引日志' }
     $HeadId = git rev-parse HEAD
-    $Meta = [IO.File]::ReadAllText((Join-Path $Root '.gitnexus/meta.json')) | ConvertFrom-Json
+    # 全仓符号可能同时包含 Append 与 append，必须保留键名大小写才能读取提交号。
+    $Meta = [IO.File]::ReadAllText((Join-Path $Root '.gitnexus/meta.json')) | ConvertFrom-Json -AsHashtable
     if (!$HeadId -or $Meta.lastCommit -ne $HeadId) { throw "索引未赶上 $HeadId" }
     Write-Host "GitNexus 已核对 $HeadId"
 } finally { Pop-Location }
