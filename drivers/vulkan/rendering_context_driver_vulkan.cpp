@@ -429,6 +429,11 @@ Error RenderingContextDriverVulkan::_initialize_instance_extensions() {
 
 	// The surface extension and the platform-specific surface extension are core requirements.
 	_register_requested_instance_extension(VK_KHR_SURFACE_EXTENSION_NAME, true);
+#ifdef WINDOWS_ENABLED
+	if (OS::get_singleton()->get_environment("BEAVER_PRESENT") != "off") {
+		_register_requested_instance_extension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME, false);
+	}
+#endif
 	if (_get_platform_surface_extension()) {
 		_register_requested_instance_extension(_get_platform_surface_extension(), true);
 	}
@@ -778,6 +783,9 @@ Error RenderingContextDriverVulkan::_initialize_instance() {
 	functions.GetPhysicalDeviceSurfaceSupportKHR = PFN_vkGetPhysicalDeviceSurfaceSupportKHR(vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceSurfaceSupportKHR"));
 	functions.GetPhysicalDeviceSurfaceFormatsKHR = PFN_vkGetPhysicalDeviceSurfaceFormatsKHR(vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceSurfaceFormatsKHR"));
 	functions.GetPhysicalDeviceSurfaceCapabilitiesKHR = PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"));
+	if (enabled_instance_extension_names.has(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
+		functions.GetPhysicalDeviceSurfaceCapabilities2KHR = PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR(vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR"));
+	}
 	functions.GetPhysicalDeviceSurfacePresentModesKHR = PFN_vkGetPhysicalDeviceSurfacePresentModesKHR(vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceSurfacePresentModesKHR"));
 
 	// Debug utils and report.

@@ -26,7 +26,7 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(push_constant, std430) uniform Params {
-	vec2 pixel_size;
+	ivec2 screen_size;
 	float z_far;
 	float z_near;
 	bool orthogonal;
@@ -34,6 +34,15 @@ layout(push_constant, std430) uniform Params {
 	uvec2 pad;
 }
 params;
+
+bool valid_depth_pixel(uvec2 coord, int level) {
+#ifdef USE_HALF_SIZE
+	int stride = 4 << level;
+#else
+	int stride = 2 << level;
+#endif
+	return all(lessThan(ivec2(coord), (params.screen_size + stride - 1) / stride));
+}
 
 layout(set = 0, binding = 0) uniform sampler2D source_depth;
 
@@ -97,10 +106,13 @@ void prepare_depths_and_mips(vec4 p_samples, uvec2 p_output_coord, uvec2 p_gtid)
 	depth_buffer[2][p_gtid.x][p_gtid.y] = p_samples.x;
 	depth_buffer[3][p_gtid.x][p_gtid.y] = p_samples.y;
 
-	imageStore(dest_image0, ivec3(p_output_coord.x, p_output_coord.y, 0), vec4(p_samples.w));
-	imageStore(dest_image0, ivec3(p_output_coord.x, p_output_coord.y, 1), vec4(p_samples.z));
-	imageStore(dest_image0, ivec3(p_output_coord.x, p_output_coord.y, 2), vec4(p_samples.x));
-	imageStore(dest_image0, ivec3(p_output_coord.x, p_output_coord.y, 3), vec4(p_samples.y));
+	// 边缘线程仍需参与共享内存归约和后续屏障。
+	if (valid_depth_pixel(p_output_coord, 0)) {
+		imageStore(dest_image0, ivec3(p_output_coord.x, p_output_coord.y, 0), vec4(p_samples.w));
+		imageStore(dest_image0, ivec3(p_output_coord.x, p_output_coord.y, 1), vec4(p_samples.z));
+		imageStore(dest_image0, ivec3(p_output_coord.x, p_output_coord.y, 2), vec4(p_samples.x));
+		imageStore(dest_image0, ivec3(p_output_coord.x, p_output_coord.y, 3), vec4(p_samples.y));
+	}
 
 	uint depth_array_index = 2 * (p_gtid.y % 2) + (p_gtid.x % 2);
 	uvec2 depth_array_offset = ivec2(p_gtid.x % 2, p_gtid.y % 2);
@@ -118,7 +130,9 @@ void prepare_depths_and_mips(vec4 p_samples, uvec2 p_output_coord, uvec2 p_gtid)
 		float sample_11 = depth_buffer[depth_array_index][buffer_coord.x + 1][buffer_coord.y + 1];
 
 		float avg = mip_smart_average(vec4(sample_00, sample_01, sample_10, sample_11));
-		imageStore(dest_image1, ivec3(p_output_coord.x, p_output_coord.y, depth_array_index), vec4(avg));
+		if (valid_depth_pixel(p_output_coord, 1)) {
+			imageStore(dest_image1, ivec3(p_output_coord.x, p_output_coord.y, depth_array_index), vec4(avg));
+		}
 		depth_buffer[depth_array_index][buffer_coord.x][buffer_coord.y] = avg;
 	}
 
@@ -135,11 +149,13 @@ void prepare_depths_and_mips(vec4 p_samples, uvec2 p_output_coord, uvec2 p_gtid)
 		float sample_11 = depth_buffer[depth_array_index][buffer_coord.x + 2][buffer_coord.y + 2];
 
 		float avg = mip_smart_average(vec4(sample_00, sample_01, sample_10, sample_11));
-		imageStore(dest_image2, ivec3(p_output_coord.x, p_output_coord.y, depth_array_index), vec4(avg));
+		if (valid_depth_pixel(p_output_coord, 2)) {
+			imageStore(dest_image2, ivec3(p_output_coord.x, p_output_coord.y, depth_array_index), vec4(avg));
+		}
 		depth_buffer[depth_array_index][buffer_coord.x][buffer_coord.y] = avg;
 	}
 
-	still_alive = p_gtid.x % 8 == depth_array_offset.x && depth_array_offset.y % 8 == depth_array_offset.y;
+	still_alive = p_gtid.x % 8 == depth_array_offset.x && p_gtid.y % 8 == depth_array_offset.y;
 
 	p_output_coord /= 2;
 	groupMemoryBarrier();
@@ -152,22 +168,16 @@ void prepare_depths_and_mips(vec4 p_samples, uvec2 p_output_coord, uvec2 p_gtid)
 		float sample_11 = depth_buffer[depth_array_index][buffer_coord.x + 4][buffer_coord.y + 4];
 
 		float avg = mip_smart_average(vec4(sample_00, sample_01, sample_10, sample_11));
-		imageStore(dest_image3, ivec3(p_output_coord.x, p_output_coord.y, depth_array_index), vec4(avg));
-#ifndef GENERATE_FULL_MIPS
-	}
-#else
-		depth_buffer[depth_array_index][buffer_coord.x][buffer_coord.y] = avg;
-	}
-	still_alive = p_gtid.x % 16 == depth_array_offset.x && depth_array_offset.y % 16 == depth_array_offset.y;
-
-	p_output_coord /= 2;
-
-	if (still_alive) {
-		// Use the previous average, not ideal, but still not bad.
-		float sample_00 = depth_buffer[depth_array_index][buffer_coord.x + 0][buffer_coord.y + 0];
-		imageStore(dest_image4, ivec3(p_output_coord.x, p_output_coord.y, depth_array_index), vec4(sample_00));
-	}
+		if (valid_depth_pixel(p_output_coord, 3)) {
+			imageStore(dest_image3, ivec3(p_output_coord.x, p_output_coord.y, depth_array_index), vec4(avg));
+		}
+#ifdef GENERATE_FULL_MIPS
+		// 每四个工作组只保留左上组的结果，沿用原有第五级近似。
+		if (all(equal(gl_WorkGroupID.xy % 2u, uvec2(0))) && valid_depth_pixel(p_output_coord / 2u, 4)) {
+			imageStore(dest_image4, ivec3(p_output_coord / 2u, depth_array_index), vec4(avg));
+		}
 #endif
+	}
 }
 #else
 #ifndef USE_HALF_BUFFERS
@@ -182,15 +192,24 @@ void prepare_depths(vec4 p_samples, uvec2 p_tid) {
 #endif
 #endif
 
+float fetch_depth(ivec2 pos) {
+	return texelFetch(source_depth, min(pos, params.screen_size - 1), 0).x;
+}
+
 void main() {
+#ifndef GENERATE_MIPS
+	if (!valid_depth_pixel(gl_GlobalInvocationID.xy, 0)) {
+		return;
+	}
+#endif
 #ifdef USE_HALF_BUFFERS
 // Half buffers means that we divide depth into two half res buffers (we only capture 1/4 of pixels).
 #ifdef USE_HALF_SIZE
-	float sample_00 = texelFetch(source_depth, ivec2(4 * gl_GlobalInvocationID.x + 0, 4 * gl_GlobalInvocationID.y + 0), 0).x;
-	float sample_11 = texelFetch(source_depth, ivec2(4 * gl_GlobalInvocationID.x + 2, 4 * gl_GlobalInvocationID.y + 2), 0).x;
+	float sample_00 = fetch_depth(ivec2(4 * gl_GlobalInvocationID.x + 0, 4 * gl_GlobalInvocationID.y + 0));
+	float sample_11 = fetch_depth(ivec2(4 * gl_GlobalInvocationID.x + 2, 4 * gl_GlobalInvocationID.y + 2));
 #else
-	float sample_00 = texelFetch(source_depth, ivec2(2 * gl_GlobalInvocationID.x + 0, 2 * gl_GlobalInvocationID.y + 0), 0).x;
-	float sample_11 = texelFetch(source_depth, ivec2(2 * gl_GlobalInvocationID.x + 1, 2 * gl_GlobalInvocationID.y + 1), 0).x;
+	float sample_00 = fetch_depth(ivec2(2 * gl_GlobalInvocationID.x + 0, 2 * gl_GlobalInvocationID.y + 0));
+	float sample_11 = fetch_depth(ivec2(2 * gl_GlobalInvocationID.x + 1, 2 * gl_GlobalInvocationID.y + 1));
 #endif
 	sample_00 = screen_space_to_view_space_depth(sample_00);
 	sample_11 = screen_space_to_view_space_depth(sample_11);
@@ -202,18 +221,24 @@ void main() {
 	ivec2 depth_buffer_coord = 4 * ivec2(gl_GlobalInvocationID.xy);
 	ivec2 output_coord = ivec2(gl_GlobalInvocationID);
 
-	vec2 uv = (vec2(depth_buffer_coord) + 0.5f) * params.pixel_size;
 	vec4 samples;
-	samples.x = textureLodOffset(source_depth, uv, 0, ivec2(0, 2)).x;
-	samples.y = textureLodOffset(source_depth, uv, 0, ivec2(2, 2)).x;
-	samples.z = textureLodOffset(source_depth, uv, 0, ivec2(2, 0)).x;
-	samples.w = textureLodOffset(source_depth, uv, 0, ivec2(0, 0)).x;
+	samples.x = fetch_depth(depth_buffer_coord + ivec2(0, 2));
+	samples.y = fetch_depth(depth_buffer_coord + ivec2(2, 2));
+	samples.z = fetch_depth(depth_buffer_coord + ivec2(2, 0));
+	samples.w = fetch_depth(depth_buffer_coord);
 #else
 	ivec2 depth_buffer_coord = 2 * ivec2(gl_GlobalInvocationID.xy);
 	ivec2 output_coord = ivec2(gl_GlobalInvocationID);
 
-	vec2 uv = (vec2(depth_buffer_coord) + 0.5f) * params.pixel_size;
-	vec4 samples = textureGather(source_depth, uv);
+	vec4 samples;
+	if (all(lessThan(depth_buffer_coord + 1, params.screen_size))) {
+		samples = textureGather(source_depth, (vec2(depth_buffer_coord) + 1.0) / vec2(textureSize(source_depth, 0)));
+	} else {
+		samples.x = fetch_depth(depth_buffer_coord + ivec2(0, 1));
+		samples.y = fetch_depth(depth_buffer_coord + ivec2(1, 1));
+		samples.z = fetch_depth(depth_buffer_coord + ivec2(1, 0));
+		samples.w = fetch_depth(depth_buffer_coord);
+	}
 #endif //USE_HALF_SIZE
 #ifdef GENERATE_MIPS
 	prepare_depths_and_mips(samples, output_coord, gl_LocalInvocationID.xy);

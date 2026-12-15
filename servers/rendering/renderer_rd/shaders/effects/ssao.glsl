@@ -23,6 +23,8 @@
 
 #VERSION_DEFINES
 
+#include "active_region_inc.glsl"
+
 #define INTELSSAO_MAIN_DISK_SAMPLE_COUNT (32)
 const vec4 sample_pattern[INTELSSAO_MAIN_DISK_SAMPLE_COUNT] = {
 	vec4(0.78488064, 0.56661671, 1.500000, -0.126083), vec4(0.26022232, -0.29575172, 1.500000, -1.064030), vec4(0.10459357, 0.08372527, 1.110000, -2.730563), vec4(-0.68286800, 0.04963045, 1.090000, -0.498827),
@@ -123,6 +125,8 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
+#include "ss_effects_gather_inc.glsl"
+
 // packing/unpacking for edges; 2 bits per edge mean 4 gradient values (0, 0.33, 0.66, 1) for smoother transitions!
 float pack_edges(vec4 p_edgesLRTB) {
 	p_edgesLRTB = round(clamp(p_edgesLRTB, 0.0, 1.0) * 3.05);
@@ -162,13 +166,13 @@ vec4 calculate_edges(const float p_center_z, const float p_left_z, const float p
 }
 
 vec3 load_normal(ivec2 p_pos) {
-	vec3 encoded_normal = normalize(imageLoad(source_normal, p_pos).xyz * 2.0 - 1.0);
+	vec3 encoded_normal = normalize(imageLoad(source_normal, clamp(p_pos, ivec2(0), params.screen_size - 1)).xyz * 2.0 - 1.0);
 	encoded_normal.z = -encoded_normal.z;
 	return encoded_normal;
 }
 
 vec3 load_normal(ivec2 p_pos, ivec2 p_offset) {
-	vec3 encoded_normal = normalize(imageLoad(source_normal, p_pos + p_offset).xyz * 2.0 - 1.0);
+	vec3 encoded_normal = normalize(imageLoad(source_normal, clamp(p_pos + p_offset, ivec2(0), params.screen_size - 1)).xyz * 2.0 - 1.0);
 	encoded_normal.z = -encoded_normal.z;
 	return encoded_normal;
 }
@@ -185,7 +189,7 @@ float calculate_pixel_obscurance(vec3 p_pixel_normal, vec3 p_hit_delta, float p_
 
 void SSAO_tap_inner(const int p_quality_level, inout float r_obscurance_sum, inout float r_weight_sum, const vec2 p_sampling_uv, const float p_mip_level, const vec3 p_pix_center_pos, vec3 p_pixel_normal, const float p_fallof_sq, const float p_weight_mod) {
 	// get depth at sample
-	float viewspace_sample_z = textureLod(source_depth_mipmaps, vec3(p_sampling_uv, params.pass), p_mip_level).x;
+	float viewspace_sample_z = sample_active_depth(p_sampling_uv, p_mip_level);
 
 	// convert to viewspace
 	vec3 hit_pos = NDC_to_view_space(p_sampling_uv.xy, viewspace_sample_z).xyz;
@@ -251,8 +255,9 @@ void generate_SSAO_shadows_internal(out float r_shadow_term, out vec4 r_edges, o
 	const int number_of_taps = (p_adaptive_base) ? (SSAO_ADAPTIVE_TAP_BASE_COUNT) : (num_taps[p_quality_level]);
 	float pix_z, pix_left_z, pix_top_z, pix_right_z, pix_bottom_z;
 
-	vec4 valuesUL = textureGather(source_depth_mipmaps, vec3(pos_rounded * params.half_screen_pixel_size, params.pass));
-	vec4 valuesBR = textureGather(source_depth_mipmaps, vec3((pos_rounded + vec2(1.0)) * params.half_screen_pixel_size, params.pass));
+	vec2 capacity = vec2(textureSize(source_depth_mipmaps, 0).xy);
+	vec4 valuesUL = textureGather(source_depth_mipmaps, vec3(pos_rounded / capacity, params.pass));
+	vec4 valuesBR = textureGather(source_depth_mipmaps, vec3((pos_rounded + vec2(1.0)) / capacity, params.pass));
 
 	// get this pixel's viewspace depth
 	pix_z = valuesUL.y;
@@ -260,8 +265,8 @@ void generate_SSAO_shadows_internal(out float r_shadow_term, out vec4 r_edges, o
 	// get left right top bottom neighboring pixels for edge detection (gets compiled out on quality_level == 0)
 	pix_left_z = valuesUL.x;
 	pix_top_z = valuesUL.z;
-	pix_right_z = valuesBR.z;
-	pix_bottom_z = valuesBR.x;
+	pix_right_z = int(upos.x) + 1 < deinterleaved_size().x ? valuesBR.z : pix_z;
+	pix_bottom_z = int(upos.y) + 1 < deinterleaved_size().y ? valuesBR.x : pix_z;
 
 	vec2 normalized_screen_pos = pos_rounded * params.half_screen_pixel_size + params.half_screen_pixel_size_x025;
 	vec3 pix_center_pos = NDC_to_view_space(normalized_screen_pos, pix_z);
@@ -374,7 +379,7 @@ void generate_SSAO_shadows_internal(out float r_shadow_term, out vec4 r_edges, o
 	else {
 		// add new ones if needed
 		vec2 full_res_uv = normalized_screen_pos + params.pass_uv_offset.xy;
-		float importance = textureLod(source_importance, full_res_uv, 0.0).x;
+		float importance = textureLod(source_importance, active_region_uv(full_res_uv, vec2((deinterleaved_size() + 1) / 2), textureSize(source_importance, 0)), 0.0).x;
 
 		// this is to normalize SSAO_DETAIL_AO_AMOUNT across all pixel regardless of importance
 		obscurance_sum *= (SSAO_ADAPTIVE_TAP_BASE_COUNT / float(SSAO_MAX_TAPS)) + (importance * SSAO_ADAPTIVE_TAP_FLEXIBLE_COUNT / float(SSAO_MAX_TAPS));
@@ -461,7 +466,7 @@ void main() {
 	float out_weight;
 	vec4 out_edges;
 	ivec2 ssC = ivec2(gl_GlobalInvocationID.xy);
-	if (any(greaterThanEqual(ssC, params.screen_size))) { //too large, do nothing
+	if (any(greaterThanEqual(ssC, deinterleaved_size()))) { //too large, do nothing
 		return;
 	}
 

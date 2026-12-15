@@ -5,6 +5,7 @@
 #VERSION_DEFINES
 
 #include "../oct_inc.glsl"
+#include "active_region_inc.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -41,6 +42,8 @@ layout(push_constant, std430) uniform Params {
 	vec2 octmap_border_size;
 
 	vec4 set_color;
+	ivec2 active_size;
+	ivec2 pad;
 }
 params;
 
@@ -82,10 +85,11 @@ void main() {
 #ifdef MODE_MIPMAP
 
 	ivec2 base_pos = (pos + params.section.xy) << 1;
+	ivec2 last_pixel = (params.active_size.x > 0 ? params.active_size : textureSize(source_color, 0)) - 1;
 	vec4 color = texelFetch(source_color, base_pos, 0);
-	color += texelFetch(source_color, base_pos + ivec2(0, 1), 0);
-	color += texelFetch(source_color, base_pos + ivec2(1, 0), 0);
-	color += texelFetch(source_color, base_pos + ivec2(1, 1), 0);
+	color += texelFetch(source_color, min(base_pos + ivec2(0, 1), last_pixel), 0);
+	color += texelFetch(source_color, min(base_pos + ivec2(1, 0), last_pixel), 0);
+	color += texelFetch(source_color, min(base_pos + ivec2(1, 1), last_pixel), 0);
 	color /= 4.0;
 	color = mix(color, vec4(100.0, 100.0, 100.0, 1.0), isinf(color));
 	color = mix(color, vec4(100.0, 100.0, 100.0, 1.0), isnan(color));
@@ -99,10 +103,16 @@ void main() {
 	vec2 quad_center_uv = clamp(vec2(params.section.xy + gl_GlobalInvocationID.xy + gl_LocalInvocationID.xy - 3.5) / params.section.zw, vec2(0.5 / params.section.zw), vec2(1.0 - 1.5 / params.section.zw));
 	uint dest_index = gl_LocalInvocationID.x * 2 + gl_LocalInvocationID.y * 2 * 16;
 
+	vec2 step_uv = 1.0 / vec2(params.section.zw);
+	if (params.active_size.x > 0) {
+		ivec2 capacity = textureSize(source_color, 0);
+		quad_center_uv = active_region_uv(quad_center_uv, vec2(params.active_size), capacity);
+		step_uv = min(step_uv * vec2(params.active_size) / vec2(capacity), (vec2(params.active_size) - 0.5) / vec2(capacity) - quad_center_uv);
+	}
 	local_cache[dest_index] = textureLod(source_color, quad_center_uv, 0);
-	local_cache[dest_index + 1] = textureLod(source_color, quad_center_uv + vec2(1.0 / params.section.z, 0.0), 0);
-	local_cache[dest_index + 16] = textureLod(source_color, quad_center_uv + vec2(0.0, 1.0 / params.section.w), 0);
-	local_cache[dest_index + 16 + 1] = textureLod(source_color, quad_center_uv + vec2(1.0 / params.section.zw), 0);
+	local_cache[dest_index + 1] = textureLod(source_color, quad_center_uv + vec2(step_uv.x, 0.0), 0);
+	local_cache[dest_index + 16] = textureLod(source_color, quad_center_uv + vec2(0.0, step_uv.y), 0);
+	local_cache[dest_index + 16 + 1] = textureLod(source_color, quad_center_uv + step_uv, 0);
 
 #ifdef MODE_GLOW
 	if (bool(params.flags & FLAG_GLOW_FIRST_PASS)) {
@@ -207,7 +217,10 @@ void main() {
 #ifdef MODE_SIMPLE_COPY
 
 	vec4 color;
-	if (bool(params.flags & FLAG_COPY_ALL_SOURCE)) {
+	if (params.active_size.x > 0 && params.active_size != params.section.zw) {
+		vec2 uv = (vec2(pos) + 0.5) / vec2(params.section.zw);
+		color = textureLod(source_color, active_region_uv(uv, vec2(params.active_size), textureSize(source_color, 0)), 0.0);
+	} else if (bool(params.flags & FLAG_COPY_ALL_SOURCE)) {
 		vec2 uv = vec2(pos) / vec2(params.section.zw);
 		if (bool(params.flags & FLAG_FLIP_Y)) {
 			uv.y = 1.0 - uv.y;
@@ -241,7 +254,11 @@ void main() {
 
 #ifdef MODE_SIMPLE_COPY_DEPTH
 
-	vec4 color = texelFetch(source_color, pos + params.section.xy, 0);
+	ivec2 src = pos + params.section.xy;
+	if (params.active_size.x > 0 && params.active_size != params.section.zw) {
+		src = ivec2((vec2(pos) + 0.5) * vec2(params.active_size) / vec2(params.section.zw));
+	}
+	vec4 color = texelFetch(source_color, src, 0);
 
 	if (bool(params.flags & FLAG_FLIP_Y)) {
 		pos.y = params.section.w - pos.y - 1;

@@ -120,6 +120,8 @@ public:
 	Scratch scratch;
 	FfxFsr2Context fsr_context;
 	FfxFsr2ContextDescription fsr_desc;
+	// 新上下文没有可采样的历史。后续帧仅在历史失效时再次置位。
+	bool reset_history = true;
 
 	~FSR2Context();
 };
@@ -174,7 +176,7 @@ public:
 
 	FSR2Effect();
 	~FSR2Effect();
-	FSR2Context *create_context(Size2i p_internal_size, Size2i p_target_size);
+	FSR2Context *create_context(Size2i p_max_render_size, Size2i p_target_size);
 	void upscale(const Parameters &p_params);
 
 private:

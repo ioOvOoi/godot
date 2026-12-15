@@ -24,6 +24,8 @@
 
 #VERSION_DEFINES
 
+#include "active_region_inc.glsl"
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D source_ssil;
@@ -38,6 +40,14 @@ layout(push_constant, std430) uniform Params {
 	vec2 half_screen_pixel_size;
 }
 params;
+
+ivec2 blur_size() {
+	return ivec2(round(1.0 / params.half_screen_pixel_size));
+}
+
+vec2 blur_uv(vec2 uv) {
+	return active_region_uv(uv, vec2(blur_size()), textureSize(source_ssil, 0));
+}
 
 vec4 unpack_edges(float p_packed_val) {
 	uint packed_val = uint(p_packed_val * 255.5);
@@ -59,17 +69,17 @@ void add_sample(vec4 p_ssil_value, float p_edge_value, inout vec4 r_sum, inout f
 
 #ifdef MODE_WIDE
 vec4 sample_blurred_wide(ivec2 p_pos, vec2 p_coord) {
-	vec4 ssil_value = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, 0));
-	vec4 ssil_valueL = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(-2, 0));
-	vec4 ssil_valueT = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, -2));
-	vec4 ssil_valueR = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(2, 0));
-	vec4 ssil_valueB = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, 2));
+	vec4 ssil_value = textureLod(source_ssil, blur_uv(p_coord), 0.0);
+	vec4 ssil_valueL = textureLod(source_ssil, blur_uv(p_coord + vec2(-2, 0) * params.half_screen_pixel_size), 0.0);
+	vec4 ssil_valueT = textureLod(source_ssil, blur_uv(p_coord + vec2(0, -2) * params.half_screen_pixel_size), 0.0);
+	vec4 ssil_valueR = textureLod(source_ssil, blur_uv(p_coord + vec2(2, 0) * params.half_screen_pixel_size), 0.0);
+	vec4 ssil_valueB = textureLod(source_ssil, blur_uv(p_coord + vec2(0, 2) * params.half_screen_pixel_size), 0.0);
 
 	vec4 edgesLRTB = unpack_edges(imageLoad(source_edges, p_pos).r);
-	edgesLRTB.x *= unpack_edges(imageLoad(source_edges, p_pos + ivec2(-2, 0)).r).y;
-	edgesLRTB.z *= unpack_edges(imageLoad(source_edges, p_pos + ivec2(0, -2)).r).w;
-	edgesLRTB.y *= unpack_edges(imageLoad(source_edges, p_pos + ivec2(2, 0)).r).x;
-	edgesLRTB.w *= unpack_edges(imageLoad(source_edges, p_pos + ivec2(0, 2)).r).z;
+	edgesLRTB.x *= unpack_edges(imageLoad(source_edges, clamp(p_pos + ivec2(-2, 0), ivec2(0), blur_size() - 1)).r).y;
+	edgesLRTB.z *= unpack_edges(imageLoad(source_edges, clamp(p_pos + ivec2(0, -2), ivec2(0), blur_size() - 1)).r).w;
+	edgesLRTB.y *= unpack_edges(imageLoad(source_edges, clamp(p_pos + ivec2(2, 0), ivec2(0), blur_size() - 1)).r).x;
+	edgesLRTB.w *= unpack_edges(imageLoad(source_edges, clamp(p_pos + ivec2(0, 2), ivec2(0), blur_size() - 1)).r).z;
 
 	float sum_weight = 0.8;
 	vec4 sum = ssil_value * sum_weight;
@@ -89,11 +99,11 @@ vec4 sample_blurred_wide(ivec2 p_pos, vec2 p_coord) {
 
 #ifdef MODE_SMART
 vec4 sample_blurred(ivec2 p_pos, vec2 p_coord) {
-	vec4 vC = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, 0));
-	vec4 vL = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(-1, 0));
-	vec4 vT = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, -1));
-	vec4 vR = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(1, 0));
-	vec4 vB = textureLodOffset(source_ssil, vec2(p_coord), 0.0, ivec2(0, 1));
+	vec4 vC = textureLod(source_ssil, blur_uv(p_coord), 0.0);
+	vec4 vL = textureLod(source_ssil, blur_uv(p_coord + vec2(-1, 0) * params.half_screen_pixel_size), 0.0);
+	vec4 vT = textureLod(source_ssil, blur_uv(p_coord + vec2(0, -1) * params.half_screen_pixel_size), 0.0);
+	vec4 vR = textureLod(source_ssil, blur_uv(p_coord + vec2(1, 0) * params.half_screen_pixel_size), 0.0);
+	vec4 vB = textureLod(source_ssil, blur_uv(p_coord + vec2(0, 1) * params.half_screen_pixel_size), 0.0);
 
 	float packed_edges = imageLoad(source_edges, p_pos).r;
 	vec4 edgesLRTB = unpack_edges(packed_edges);
@@ -117,6 +127,9 @@ vec4 sample_blurred(ivec2 p_pos, vec2 p_coord) {
 void main() {
 	// Pixel being shaded
 	ivec2 ssC = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(ssC, blur_size()))) {
+		return;
+	}
 
 #ifdef MODE_NON_SMART
 
@@ -124,12 +137,12 @@ void main() {
 
 	vec2 uv = (vec2(gl_GlobalInvocationID.xy) + vec2(0.5, 0.5)) * params.half_screen_pixel_size;
 
-	vec4 center = textureLod(source_ssil, uv, 0.0);
+	vec4 center = textureLod(source_ssil, blur_uv(uv), 0.0);
 
-	vec4 value = textureLod(source_ssil, vec2(uv + vec2(-half_pixel.x * 3, -half_pixel.y)), 0.0) * 0.2;
-	value += textureLod(source_ssil, vec2(uv + vec2(+half_pixel.x, -half_pixel.y * 3)), 0.0) * 0.2;
-	value += textureLod(source_ssil, vec2(uv + vec2(-half_pixel.x, +half_pixel.y * 3)), 0.0) * 0.2;
-	value += textureLod(source_ssil, vec2(uv + vec2(+half_pixel.x * 3, +half_pixel.y)), 0.0) * 0.2;
+	vec4 value = textureLod(source_ssil, blur_uv(uv + vec2(-half_pixel.x * 3, -half_pixel.y)), 0.0) * 0.2;
+	value += textureLod(source_ssil, blur_uv(uv + vec2(+half_pixel.x, -half_pixel.y * 3)), 0.0) * 0.2;
+	value += textureLod(source_ssil, blur_uv(uv + vec2(-half_pixel.x, +half_pixel.y * 3)), 0.0) * 0.2;
+	value += textureLod(source_ssil, blur_uv(uv + vec2(+half_pixel.x * 3, +half_pixel.y)), 0.0) * 0.2;
 
 	vec4 sampled = value + center * 0.2;
 

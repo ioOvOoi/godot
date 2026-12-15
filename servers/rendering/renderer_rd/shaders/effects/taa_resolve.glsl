@@ -54,6 +54,8 @@ layout(push_constant, std430) uniform Params {
 	vec2 resolution;
 	float disocclusion_threshold; // 0.1 / max(params.resolution.x, params.resolution.y)
 	float variance_dynamic;
+	vec2 previous_resolution;
+	vec2 pad;
 }
 params;
 
@@ -167,7 +169,7 @@ void get_closest_pixel_velocity_3x3(in uvec2 group_pos, uvec2 group_top_left, ou
 	depth_test_min(group_pos + kOffsets3x3[8], min_depth, min_pos);
 
 	// Velocity out
-	velocity = imageLoad(velocity_buffer, ivec2(group_top_left + min_pos)).xy;
+	velocity = imageLoad(velocity_buffer, clamp(ivec2(group_top_left + min_pos), ivec2(0), ivec2(params.resolution) - 1)).xy;
 }
 
 /*------------------------------------------------------------------------------
@@ -206,9 +208,11 @@ vec3 sample_catmull_rom_9(sampler2D stex, vec2 uv, vec2 resolution) {
 	vec2 texPos3 = texPos1 + 2.0f;
 	vec2 texPos12 = texPos1 + offset12;
 
-	texPos0 /= resolution;
-	texPos3 /= resolution;
-	texPos12 /= resolution;
+	// 每个双线性采样点都要留在上一帧的有效区域内。
+	vec2 inv_capacity = 1.0 / vec2(textureSize(stex, 0));
+	texPos0 = clamp(texPos0, vec2(0.5), resolution - 0.5) * inv_capacity;
+	texPos3 = clamp(texPos3, vec2(0.5), resolution - 0.5) * inv_capacity;
+	texPos12 = clamp(texPos12, vec2(0.5), resolution - 0.5) * inv_capacity;
 
 	vec3 result = vec3(0.0f, 0.0f, 0.0f);
 
@@ -304,7 +308,7 @@ float luminance(vec3 color) {
 // This is "velocity disocclusion" as described by https://www.elopezr.com/temporal-aa-and-the-quest-for-the-holy-trail/.
 // We use texel space, so our scale and threshold differ.
 float get_factor_disocclusion(vec2 uv_reprojected, vec2 velocity) {
-	vec2 velocity_previous = imageLoad(last_velocity_buffer, ivec2(uv_reprojected * params.resolution)).xy;
+	vec2 velocity_previous = imageLoad(last_velocity_buffer, clamp(ivec2(uv_reprojected * params.previous_resolution), ivec2(0), ivec2(params.previous_resolution) - 1)).xy;
 	vec2 velocity_texels = velocity * params.resolution;
 	vec2 prev_velocity_texels = velocity_previous * params.resolution;
 	float disocclusion = length(prev_velocity_texels - velocity_texels) - params.disocclusion_threshold;
@@ -322,7 +326,7 @@ vec3 temporal_antialiasing(uvec2 pos_group_top_left, uvec2 pos_group, uvec2 pos_
 	vec3 color_input = load_color(pos_group);
 
 	// Get history color (catmull-rom reduces a lot of the blurring that you get under motion)
-	vec3 color_history = sample_catmull_rom_9(tex_history, uv_reprojected, params.resolution).rgb;
+	vec3 color_history = sample_catmull_rom_9(tex_history, uv_reprojected, params.previous_resolution).rgb;
 
 	// Clip history to the neighbourhood of the current sample (fixes a lot of the ghosting).
 	vec2 velocity_closest = vec2(0.0); // This is best done by using the velocity with the closest depth.

@@ -115,6 +115,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		PFN_vkGetSwapchainImagesKHR GetSwapchainImagesKHR = nullptr;
 		PFN_vkAcquireNextImageKHR AcquireNextImageKHR = nullptr;
 		PFN_vkQueuePresentKHR QueuePresentKHR = nullptr;
+		PFN_vkWaitForPresent2KHR WaitForPresent2KHR = nullptr;
 		PFN_vkCreateRenderPass2KHR CreateRenderPass2KHR = nullptr;
 		PFN_vkCmdEndRenderPass2KHR EndRenderPass2KHR = nullptr;
 
@@ -147,6 +148,8 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	VkPhysicalDeviceProperties physical_device_properties = {};
 	VkPhysicalDeviceFeatures physical_device_features = {};
 	VkPhysicalDeviceFeatures requested_device_features = {};
+	uint64_t present_wait_ns = 0;
+	bool trace_present = false;
 	HashMap<CharString, bool> requested_device_extensions;
 	HashSet<CharString> enabled_device_extension_names;
 	TightLocalVector<TightLocalVector<Queue>> queue_families;
@@ -426,6 +429,13 @@ public:
 
 private:
 	struct SwapChain {
+		bool main_window = false;
+		bool report_depth = false;
+		bool present_wait = false;
+		uint64_t present_id = 0;
+		uint64_t pending_id = 0;
+		uint64_t unconfirmed = 0;
+		uint64_t submitted_usec = 0;
 		VkSwapchainKHR vk_swapchain = VK_NULL_HANDLE;
 		RenderingContextDriver::SurfaceID surface = RenderingContextDriver::SurfaceID();
 		VkFormat format = VK_FORMAT_UNDEFINED;
@@ -793,6 +803,7 @@ public:
 
 	virtual void set_object_name(ObjectType p_type, ID p_driver_id, const String &p_name) override final;
 	virtual uint64_t get_resource_native_handle(DriverResource p_type, ID p_driver_id) override final;
+	VkCommandBuffer GetVkCommandBuffer(CommandBufferID p_buffer) const { return reinterpret_cast<CommandBufferInfo *>(p_buffer.id)->vk_command_buffer; }
 	virtual uint64_t get_total_memory_used() override final;
 	virtual uint64_t get_lazily_memory_used() override final;
 	virtual uint64_t limit_get(Limit p_limit) override final;

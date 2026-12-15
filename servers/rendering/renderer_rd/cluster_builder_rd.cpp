@@ -278,6 +278,21 @@ void ClusterBuilderRD::_clear() {
 	cluster_store_uniform_set = RID();
 }
 
+void ClusterBuilderRD::set_active_size(Size2i p_screen_size) {
+	screen_size = p_screen_size;
+	cluster_screen_size.width = Math::division_round_up((uint32_t)screen_size.width, cluster_size);
+	cluster_screen_size.height = Math::division_round_up((uint32_t)screen_size.height, cluster_size);
+	// 向上取整，保留不足一个降采样像素的末行和末列。
+	const uint32_t div_value = 1u << divisor;
+	raster_size.width = Math::division_round_up((uint32_t)screen_size.width, div_value);
+	raster_size.height = Math::division_round_up((uint32_t)screen_size.height, div_value);
+
+	// 与场景 UBO 按相同步长紧排，缩放时仅清空本帧用到的前缀。
+	const uint32_t cells = cluster_screen_size.x * cluster_screen_size.y;
+	cluster_buffer_size = cells * (max_elements_by_type / 32 + 32) * ELEMENT_TYPE_MAX * 4;
+	cluster_render_buffer_size = cells * (render_element_max / 32 + render_element_max) * 4;
+}
+
 void ClusterBuilderRD::setup(Size2i p_screen_size, uint32_t p_max_elements, RID p_depth_buffer, RID p_depth_buffer_sampler, RID p_color_buffer) {
 	ERR_FAIL_COND(p_max_elements == 0);
 	ERR_FAIL_COND(p_screen_size.x < 1);
@@ -285,24 +300,13 @@ void ClusterBuilderRD::setup(Size2i p_screen_size, uint32_t p_max_elements, RID 
 
 	_clear();
 
-	screen_size = p_screen_size;
-
-	cluster_screen_size.width = Math::division_round_up((uint32_t)p_screen_size.width, cluster_size);
-	cluster_screen_size.height = Math::division_round_up((uint32_t)p_screen_size.height, cluster_size);
-
 	max_elements_by_type = p_max_elements;
 	if (max_elements_by_type % 32) { // Needs to be aligned to 32.
 		max_elements_by_type += 32 - (max_elements_by_type % 32);
 	}
 
-	cluster_buffer_size = cluster_screen_size.x * cluster_screen_size.y * (max_elements_by_type / 32 + 32) * ELEMENT_TYPE_MAX * 4;
-
 	render_element_max = max_elements_by_type * ELEMENT_TYPE_MAX;
-
-	uint32_t element_tag_bits_size = render_element_max / 32;
-	uint32_t element_tag_depth_bits_size = render_element_max;
-
-	cluster_render_buffer_size = cluster_screen_size.x * cluster_screen_size.y * (element_tag_bits_size + element_tag_depth_bits_size) * 4; // Tag bits (element was used) and tag depth (depth range in which it was used).
+	set_active_size(p_screen_size);
 
 	cluster_render_buffer = RD::get_singleton()->storage_buffer_create(cluster_render_buffer_size);
 	cluster_buffer = RD::get_singleton()->storage_buffer_create(cluster_buffer_size);
@@ -312,12 +316,7 @@ void ClusterBuilderRD::setup(Size2i p_screen_size, uint32_t p_max_elements, RID 
 
 	element_buffer = RD::get_singleton()->storage_buffer_create(sizeof(RenderElementData) * render_element_max);
 
-	uint32_t div_value = 1 << divisor;
-	if (use_msaa) {
-		framebuffer = RD::get_singleton()->framebuffer_create_empty(p_screen_size / div_value, RD::TEXTURE_SAMPLES_4);
-	} else {
-		framebuffer = RD::get_singleton()->framebuffer_create_empty(p_screen_size / div_value);
-	}
+	framebuffer = RD::get_singleton()->framebuffer_create_empty(raster_size, use_msaa ? RD::TEXTURE_SAMPLES_4 : RD::TEXTURE_SAMPLES_1);
 
 	{
 		Vector<RD::Uniform> uniforms;
@@ -471,7 +470,7 @@ void ClusterBuilderRD::bake_cluster() {
 
 		// Render elements.
 		{
-			RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer);
+			RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, Rect2i(Point2i(), raster_size));
 			ClusterBuilderSharedDataRD::ClusterRender::PushConstant push_constant = {};
 
 			RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, shared->cluster_render.shader_pipelines[use_msaa ? ClusterBuilderSharedDataRD::ClusterRender::PIPELINE_MSAA : ClusterBuilderSharedDataRD::ClusterRender::PIPELINE_NORMAL]);

@@ -24,6 +24,8 @@
 
 #VERSION_DEFINES
 
+#include "active_region_inc.glsl"
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 #ifdef GENERATE_MAP
@@ -47,22 +49,33 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
+#ifndef GENERATE_MAP
+float sample_importance(vec2 uv, ivec2 size) {
+	return textureLod(source_importance, active_region_uv(uv, vec2(size), textureSize(source_importance, 0)), 0.0).x;
+}
+#endif
+
 void main() {
 	// Pixel being shaded
 	ivec2 ssC = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 source_size = ivec2(round(1.0 / params.half_screen_pixel_size));
+	ivec2 map_size = (source_size + 1) / 2;
+	if (any(greaterThanEqual(ssC, map_size))) {
+		return;
+	}
 
 #ifdef GENERATE_MAP
 	// importance map stuff
-	uvec2 base_position = ssC * 2;
+	ivec2 base_position = ssC * 2;
 
 	float avg = 0.0;
 	float minV = 1.0;
 	float maxV = 0.0;
 	for (int i = 0; i < 4; i++) {
 		vec3 value_a = texelFetch(source_texture, ivec3(base_position, i), 0).rgb * params.intensity;
-		vec3 value_b = texelFetch(source_texture, ivec3(base_position, i) + ivec3(0, 1, 0), 0).rgb * params.intensity;
-		vec3 value_c = texelFetch(source_texture, ivec3(base_position, i) + ivec3(1, 0, 0), 0).rgb * params.intensity;
-		vec3 value_d = texelFetch(source_texture, ivec3(base_position, i) + ivec3(1, 1, 0), 0).rgb * params.intensity;
+		vec3 value_b = texelFetch(source_texture, ivec3(min(base_position + ivec2(0, 1), source_size - 1), i), 0).rgb * params.intensity;
+		vec3 value_c = texelFetch(source_texture, ivec3(min(base_position + ivec2(1, 0), source_size - 1), i), 0).rgb * params.intensity;
+		vec3 value_d = texelFetch(source_texture, ivec3(min(base_position + ivec2(1, 1), source_size - 1), i), 0).rgb * params.intensity;
 
 		// Calculate luminance (black and white value)
 		float a = dot(value_a, vec3(0.2125, 0.7154, 0.0721));
@@ -80,17 +93,17 @@ void main() {
 #endif
 
 #ifdef PROCESS_MAPA
-	vec2 uv = (vec2(ssC) + 0.5) * params.half_screen_pixel_size * 2.0;
+	vec2 uv = (vec2(ssC) + 0.5) / vec2(map_size);
 
-	float center = textureLod(source_importance, uv, 0.0).x;
+	float center = sample_importance(uv, map_size);
 
-	vec2 half_pixel = params.half_screen_pixel_size;
+	vec2 half_pixel = 0.5 / vec2(map_size);
 
 	vec4 vals;
-	vals.x = textureLod(source_importance, uv + vec2(-half_pixel.x * 3, -half_pixel.y), 0.0).x;
-	vals.y = textureLod(source_importance, uv + vec2(+half_pixel.x, -half_pixel.y * 3), 0.0).x;
-	vals.z = textureLod(source_importance, uv + vec2(+half_pixel.x * 3, +half_pixel.y), 0.0).x;
-	vals.w = textureLod(source_importance, uv + vec2(-half_pixel.x, +half_pixel.y * 3), 0.0).x;
+	vals.x = sample_importance(uv + vec2(-half_pixel.x * 3, -half_pixel.y), map_size);
+	vals.y = sample_importance(uv + vec2(+half_pixel.x, -half_pixel.y * 3), map_size);
+	vals.z = sample_importance(uv + vec2(+half_pixel.x * 3, +half_pixel.y), map_size);
+	vals.w = sample_importance(uv + vec2(-half_pixel.x, +half_pixel.y * 3), map_size);
 
 	float avg = dot(vals, vec4(0.25, 0.25, 0.25, 0.25));
 
@@ -98,17 +111,17 @@ void main() {
 #endif
 
 #ifdef PROCESS_MAPB
-	vec2 uv = (vec2(ssC) + 0.5f) * params.half_screen_pixel_size * 2.0;
+	vec2 uv = (vec2(ssC) + 0.5f) / vec2(map_size);
 
-	float center = textureLod(source_importance, uv, 0.0).x;
+	float center = sample_importance(uv, map_size);
 
-	vec2 half_pixel = params.half_screen_pixel_size;
+	vec2 half_pixel = 0.5 / vec2(map_size);
 
 	vec4 vals;
-	vals.x = textureLod(source_importance, uv + vec2(-half_pixel.x, -half_pixel.y * 3), 0.0).x;
-	vals.y = textureLod(source_importance, uv + vec2(+half_pixel.x * 3, -half_pixel.y), 0.0).x;
-	vals.z = textureLod(source_importance, uv + vec2(+half_pixel.x, +half_pixel.y * 3), 0.0).x;
-	vals.w = textureLod(source_importance, uv + vec2(-half_pixel.x * 3, +half_pixel.y), 0.0).x;
+	vals.x = sample_importance(uv + vec2(-half_pixel.x, -half_pixel.y * 3), map_size);
+	vals.y = sample_importance(uv + vec2(+half_pixel.x * 3, -half_pixel.y), map_size);
+	vals.z = sample_importance(uv + vec2(+half_pixel.x, +half_pixel.y * 3), map_size);
+	vals.w = sample_importance(uv + vec2(-half_pixel.x * 3, +half_pixel.y), map_size);
 
 	float avg = dot(vals, vec4(0.25, 0.25, 0.25, 0.25));
 

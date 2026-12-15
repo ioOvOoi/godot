@@ -998,6 +998,25 @@ layout(set = MATERIAL_UNIFORM_SET, binding = 0, std140) uniform MaterialUniforms
 /* clang-format on */
 #endif
 
+vec2 normal_roughness_uv(vec2 uv) {
+	vec2 capacity = vec2(textureSize(multiviewSampler(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), 0).xy);
+	vec2 active_size = round(1.0 / scene_data_block.data.screen_pixel_size);
+	if (active_size == capacity) {
+		return uv;
+	}
+	// 半纹素边界避免线性过滤读到有效区外的旧数据。
+	return clamp(uv * active_size, vec2(0.5), active_size - 0.5) / capacity;
+}
+
+#ifndef MODE_RENDER_SDF
+vec4 sample_ssr_level(vec2 uv, ivec2 active_size, int level) {
+	vec2 size = vec2(max(ivec2(1), active_size >> level));
+	vec2 capacity = vec2(textureSize(multiviewSampler(ssr_buffer, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), level).xy);
+	vec2 coord = clamp(uv * size, vec2(0.5), size - 0.5) / capacity;
+	return textureLod(multiviewSampler(ssr_buffer, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), multiview_uv(coord), float(level));
+}
+#endif
+
 #GLOBALS
 
 #ifdef MODE_RENDER_DEPTH
@@ -2054,23 +2073,25 @@ void fragment_shader(in SceneData scene_data) {
 		if (implementation_data.gi_upscale_for_msaa) {
 			vec2 base_coord = screen_uv;
 			vec2 closest_coord = base_coord;
+			ivec2 pixel = ivec2(gl_FragCoord.xy);
+			ivec2 last_pixel = ivec2(round(1.0 / scene_data.screen_pixel_size)) - 1;
 #ifdef USE_MULTIVIEW
-			float closest_ang = dot(indirect_normal, normalize(textureLod(sampler2DArray(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), vec3(base_coord, ViewIndex), 0.0).xyz * 2.0 - 1.0));
+			float closest_ang = dot(indirect_normal, normalize(texelFetch(sampler2DArray(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), ivec3(pixel, ViewIndex), 0).xyz * 2.0 - 1.0));
 #else // USE_MULTIVIEW
-			float closest_ang = dot(indirect_normal, normalize(textureLod(sampler2D(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), base_coord, 0.0).xyz * 2.0 - 1.0));
+			float closest_ang = dot(indirect_normal, normalize(texelFetch(sampler2D(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), pixel, 0).xyz * 2.0 - 1.0));
 #endif // USE_MULTIVIEW
 
 			for (int i = 0; i < 4; i++) {
 				const vec2 neighbors[4] = vec2[](vec2(-1, 0), vec2(1, 0), vec2(0, -1), vec2(0, 1));
-				vec2 neighbour_coord = base_coord + neighbors[i] * scene_data.screen_pixel_size;
+				ivec2 neighbour = clamp(pixel + ivec2(neighbors[i]), ivec2(0), last_pixel);
 #ifdef USE_MULTIVIEW
-				float neighbour_ang = dot(indirect_normal, normalize(textureLod(sampler2DArray(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), vec3(neighbour_coord, ViewIndex), 0.0).xyz * 2.0 - 1.0));
+				float neighbour_ang = dot(indirect_normal, normalize(texelFetch(sampler2DArray(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), ivec3(neighbour, ViewIndex), 0).xyz * 2.0 - 1.0));
 #else // USE_MULTIVIEW
-				float neighbour_ang = dot(indirect_normal, normalize(textureLod(sampler2D(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), neighbour_coord, 0.0).xyz * 2.0 - 1.0));
+				float neighbour_ang = dot(indirect_normal, normalize(texelFetch(sampler2D(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), neighbour, 0).xyz * 2.0 - 1.0));
 #endif // USE_MULTIVIEW
 				if (neighbour_ang > closest_ang) {
 					closest_ang = neighbour_ang;
-					closest_coord = neighbour_coord;
+					closest_coord = (vec2(neighbour) + 0.5) * scene_data.screen_pixel_size;
 				}
 			}
 
@@ -2094,11 +2115,7 @@ void fragment_shader(in SceneData scene_data) {
 #endif // !USE_LIGHTMAP
 
 	if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSAO)) {
-#ifdef USE_MULTIVIEW
-		float ssao = texture(sampler2DArray(ao_buffer, SAMPLER_LINEAR_CLAMP), vec3(screen_uv, ViewIndex)).r;
-#else
-		float ssao = texture(sampler2D(ao_buffer, SAMPLER_LINEAR_CLAMP), screen_uv).r;
-#endif
+		float ssao = texelFetch(multiviewSampler(ao_buffer, SAMPLER_LINEAR_CLAMP), multiview_uv(ivec2(gl_FragCoord.xy)), 0).r;
 		ao = min(ao, ssao);
 		ao_light_affect = mix(ao_light_affect, max(ao_light_affect, implementation_data.ssao_light_affect), implementation_data.ssao_ao_affect);
 	}
@@ -2266,11 +2283,7 @@ void fragment_shader(in SceneData scene_data) {
 		ambient_light *= albedo.rgb;
 
 		if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSIL)) {
-#ifdef USE_MULTIVIEW
-			vec4 ssil = textureLod(sampler2DArray(ssil_buffer, SAMPLER_LINEAR_CLAMP), vec3(screen_uv, ViewIndex), 0.0);
-#else
-			vec4 ssil = textureLod(sampler2D(ssil_buffer, SAMPLER_LINEAR_CLAMP), screen_uv, 0.0);
-#endif // USE_MULTIVIEW
+			vec4 ssil = texelFetch(multiviewSampler(ssil_buffer, SAMPLER_LINEAR_CLAMP), multiview_uv(ivec2(gl_FragCoord.xy)), 0);
 			ambient_light *= 1.0 - ssil.a;
 			ambient_light += ssil.rgb * albedo.rgb;
 		}
@@ -2279,26 +2292,22 @@ void fragment_shader(in SceneData scene_data) {
 		if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSR)) {
 			bool resolve_ssr = bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR);
 
-			float ssr_mip_level = 0.0;
+			vec4 ssr;
 			if (resolve_ssr) {
-#ifdef USE_MULTIVIEW
-				ssr_mip_level = textureLod(sampler2DArray(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), vec3(screen_uv, ViewIndex), 0.0).x;
-#else
-				ssr_mip_level = textureLod(sampler2D(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), screen_uv, 0.0).x;
-#endif // USE_MULTIVIEW
-
-				ssr_mip_level *= 14.0;
-			}
-
-#ifdef USE_MULTIVIEW
-			vec4 ssr = textureLod(sampler2DArray(ssr_buffer, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), vec3(screen_uv, ViewIndex), ssr_mip_level);
-#else
-			vec4 ssr = textureLod(sampler2D(ssr_buffer, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP), screen_uv, ssr_mip_level);
-#endif // USE_MULTIVIEW
-
-			if (resolve_ssr) {
+				ivec2 active_size = ivec2(round(1.0 / scene_data.screen_pixel_size));
+				int last_level = findMSB(min(active_size.x, active_size.y));
+				float encoded_level = texelFetch(multiviewSampler(ssr_mip_level_buffer, SAMPLER_NEAREST_CLAMP), multiview_uv(ivec2(gl_FragCoord.xy)), 0).x;
+				float lod = min(encoded_level * 14.0, float(last_level));
+				int level = int(lod);
+				// 奇数尺寸逐级取整，两个层级需要各自限制采样边界。
+				ssr = sample_ssr_level(screen_uv, active_size, level);
+				if (fract(lod) > 0.0) {
+					ssr = mix(ssr, sample_ssr_level(screen_uv, active_size, level + 1), fract(lod));
+				}
 				const vec3 rec709_luminance_weights = vec3(0.2126, 0.7152, 0.0722);
 				ssr.rgb /= 1.0 - dot(ssr.rgb, rec709_luminance_weights);
+			} else {
+				ssr = texelFetch(multiviewSampler(ssr_buffer, SAMPLER_LINEAR_CLAMP), multiview_uv(ivec2(gl_FragCoord.xy)), 0);
 			}
 
 			// Apply fade when approaching 0.7 roughness to smoothen the harsh cutoff in the main SSR trace pass.
@@ -2628,11 +2637,11 @@ void fragment_shader(in SceneData scene_data) {
 					//process sscs
 					if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS) && directional_lights.data[i].sscs_index != 0xFFFFFFFF) {
 #ifdef USE_MULTIVIEW
-						float sscs_layer = float(directional_lights.data[i].sscs_index * 2u + uint(ViewIndex));
+						int sscs_layer = int(directional_lights.data[i].sscs_index) * 2 + int(ViewIndex);
 #else
-					float sscs_layer = float(directional_lights.data[i].sscs_index);
+						int sscs_layer = int(directional_lights.data[i].sscs_index);
 #endif // USE_MULTIVIEW
-						float sscs_shadow = textureLod(sampler2DArray(sscs_buffer, SAMPLER_LINEAR_CLAMP), vec3(screen_uv, sscs_layer), 0.0).r;
+						float sscs_shadow = texelFetch(sampler2DArray(sscs_buffer, SAMPLER_LINEAR_CLAMP), ivec3(ivec2(gl_FragCoord.xy), sscs_layer), 0).r;
 
 						shadow = min(shadow, sscs_shadow);
 					}

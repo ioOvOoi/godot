@@ -390,7 +390,7 @@ SSEffects::SSEffects() {
 }
 
 void SSEffects::allocate_last_frame_buffer(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_use_ssil, bool p_use_ssr) {
-	Size2i last_frame_size = p_render_buffers->get_internal_size();
+	Size2i last_frame_size = p_render_buffers->get_allocation_size();
 	uint32_t mipmaps = 1;
 	uint32_t view_count = p_render_buffers->get_view_count();
 
@@ -423,6 +423,7 @@ void SSEffects::allocate_last_frame_buffer(Ref<RenderSceneBuffersRD> p_render_bu
 
 void SSEffects::copy_internal_texture_to_last_frame(Ref<RenderSceneBuffersRD> p_render_buffers, CopyEffects &p_copy_effects) {
 	uint32_t mipmaps = p_render_buffers->get_texture_format(RB_SCOPE_SSLF, RB_LAST_FRAME).mipmaps;
+	const bool half_resolution = p_render_buffers->get_texture_slice_size(RB_SCOPE_SSLF, RB_LAST_FRAME, 0) != p_render_buffers->get_allocation_size();
 	for (uint32_t v = 0; v < p_render_buffers->get_view_count(); v++) {
 		for (uint32_t m = 0; m < mipmaps; m++) {
 			RID source;
@@ -434,13 +435,15 @@ void SSEffects::copy_internal_texture_to_last_frame(Ref<RenderSceneBuffersRD> p_
 
 			RID dest = p_render_buffers->get_texture_slice(RB_SCOPE_SSLF, RB_LAST_FRAME, v, m);
 
-			Size2i source_size = RD::get_singleton()->texture_size(source);
-			Size2i dest_size = RD::get_singleton()->texture_size(dest);
+			const Size2i source_size = p_render_buffers->get_internal_size();
+			const int shift = m + int(half_resolution);
+			const Size2i dest_size(MAX(1, source_size.x >> shift), MAX(1, source_size.y >> shift));
 
 			if (m == 0 && source_size == dest_size) {
 				p_copy_effects.copy_to_rect(source, dest, Rect2i(Vector2i(), source_size), false, false, false, false, false, true);
 			} else {
-				p_copy_effects.make_mipmap(source, dest, dest_size);
+				const Size2i parent_size(MAX(1, source_size.x >> (shift - 1)), MAX(1, source_size.y >> (shift - 1)));
+				p_copy_effects.make_mipmap(source, dest, dest_size, parent_size);
 			}
 		}
 	}
@@ -544,9 +547,13 @@ void SSEffects::downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uin
 	Size2i full_screen_size = p_render_buffers->get_internal_size();
 	Size2i size((full_screen_size.x + 1) / 2, (full_screen_size.y + 1) / 2);
 
-	// Make sure our buffers exist, buffers are automatically cleared if view count or size changes.
+	// 五级深度的有效尺寸逐级向上取整，物理 mip 则向下取整。
+	const Size2i capacity = ((p_render_buffers->get_allocation_size() + Size2i(31, 31)) / 32) * 16;
+	if (p_render_buffers->has_texture(RB_SCOPE_SSDS, RB_LINEAR_DEPTH) && p_render_buffers->get_texture_slice_size(RB_SCOPE_SSDS, RB_LINEAR_DEPTH, 0) != capacity) {
+		p_render_buffers->clear_context(RB_SCOPE_SSDS);
+	}
 	if (!p_render_buffers->has_texture(RB_SCOPE_SSDS, RB_LINEAR_DEPTH)) {
-		p_render_buffers->create_texture(RB_SCOPE_SSDS, RB_LINEAR_DEPTH, RD::DATA_FORMAT_R16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, size, view_count * 4, 5);
+		p_render_buffers->create_texture(RB_SCOPE_SSDS, RB_LINEAR_DEPTH, RD::DATA_FORMAT_R16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, capacity, view_count * 4, 5);
 	}
 
 	// Downsample and deinterleave the depth buffer for SSAO and SSIL
@@ -625,8 +632,8 @@ void SSEffects::downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uin
 		ss_effects.downsample_push_constant.z_near = p_projection.get_z_near();
 		ss_effects.downsample_push_constant.z_far = p_projection.get_z_far();
 	}
-	ss_effects.downsample_push_constant.pixel_size[0] = 1.0 / full_screen_size.x;
-	ss_effects.downsample_push_constant.pixel_size[1] = 1.0 / full_screen_size.y;
+	ss_effects.downsample_push_constant.screen_size[0] = full_screen_size.x;
+	ss_effects.downsample_push_constant.screen_size[1] = full_screen_size.y;
 	ss_effects.downsample_push_constant.radius_sq = 1.0;
 
 	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
@@ -646,7 +653,7 @@ void SSEffects::downsample_depth(Ref<RenderSceneBuffersRD> p_render_buffers, uin
 	RD::get_singleton()->compute_list_set_push_constant(compute_list, &ss_effects.downsample_push_constant, sizeof(SSEffectsDownsamplePushConstant));
 
 	if (use_half_size) {
-		size = Size2i(size.x >> 1, size.y >> 1).maxi(1);
+		size = (size + Size2i(1, 1)) / 2;
 	}
 
 	RD::get_singleton()->compute_list_dispatch_threads(compute_list, size.x, size.y, 1);
@@ -713,7 +720,8 @@ void SSEffects::gather_ssil(RD::ComputeListID p_compute_list, const RID *p_ssil_
 }
 
 void SSEffects::ssil_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSILRenderBuffers &p_ssil_buffers, const SSILSettings &p_settings) {
-	if (p_ssil_buffers.half_size != ssil_half_size) {
+	const Size2i capacity = p_render_buffers->get_allocation_size();
+	if (p_ssil_buffers.half_size != ssil_half_size || (p_render_buffers->has_texture(RB_SCOPE_SSIL, RB_FINAL) && p_render_buffers->get_texture_slice_size(RB_SCOPE_SSIL, RB_FINAL, 0) != capacity)) {
 		p_render_buffers->clear_context(RB_SCOPE_SSIL);
 	}
 
@@ -731,15 +739,15 @@ void SSEffects::ssil_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers
 	}
 
 	uint32_t view_count = p_render_buffers->get_view_count();
-	Size2i full_size = Size2i(p_ssil_buffers.buffer_width, p_ssil_buffers.buffer_height);
-	Size2i half_size = Size2i(p_ssil_buffers.half_buffer_width, p_ssil_buffers.half_buffer_height);
+	const Size2i full_size = ssil_half_size ? (capacity + Size2i(3, 3)) / 4 : (capacity + Size2i(1, 1)) / 2;
+	const Size2i half_size = (full_size + Size2i(1, 1)) / 2;
 
 	// We create our intermediate and final results as render buffers.
 	// These are automatically cached and cleaned up when our viewport resizes
 	// or when our viewport gets destroyed.
 
 	if (!p_render_buffers->has_texture(RB_SCOPE_SSIL, RB_FINAL)) { // We don't strictly have to check if it exists but we only want to clear it when we create it...
-		RID final = p_render_buffers->create_texture(RB_SCOPE_SSIL, RB_FINAL, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT);
+		RID final = p_render_buffers->create_texture(RB_SCOPE_SSIL, RB_FINAL, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT, RD::TEXTURE_SAMPLES_1, capacity);
 		RD::get_singleton()->texture_clear(final, Color(0, 0, 0, 0), 0, 1, 0, view_count);
 	}
 
@@ -795,6 +803,9 @@ void SSEffects::screen_space_indirect_lighting(Ref<RenderSceneBuffersRD> p_rende
 		RD::get_singleton()->draw_command_begin_label("Gather Samples");
 		ssil.gather_push_constant.screen_size[0] = p_settings.full_screen_size.x;
 		ssil.gather_push_constant.screen_size[1] = p_settings.full_screen_size.y;
+		const Size2i previous_size = p_render_buffers->get_previous_active_region().size;
+		ssil.gather_push_constant.history_mip_size[0] = MAX(1, previous_size.x >> 5);
+		ssil.gather_push_constant.history_mip_size[1] = MAX(1, previous_size.y >> 5);
 
 		ssil.gather_push_constant.half_screen_pixel_size[0] = 2.0 / p_settings.full_screen_size.x;
 		ssil.gather_push_constant.half_screen_pixel_size[1] = 2.0 / p_settings.full_screen_size.y;
@@ -1128,7 +1139,8 @@ void SSEffects::gather_ssao(RD::ComputeListID p_compute_list, const RID *p_ao_sl
 }
 
 void SSEffects::ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, const SSAOSettings &p_settings) {
-	if (p_ssao_buffers.half_size != ssao_half_size) {
+	const Size2i capacity = p_render_buffers->get_allocation_size();
+	if (p_ssao_buffers.half_size != ssao_half_size || (p_render_buffers->has_texture(RB_SCOPE_SSAO, RB_FINAL) && p_render_buffers->get_texture_slice_size(RB_SCOPE_SSAO, RB_FINAL, 0) != capacity)) {
 		p_render_buffers->clear_context(RB_SCOPE_SSAO);
 	}
 
@@ -1146,8 +1158,8 @@ void SSEffects::ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers
 	}
 
 	uint32_t view_count = p_render_buffers->get_view_count();
-	Size2i full_size = Size2i(p_ssao_buffers.buffer_width, p_ssao_buffers.buffer_height);
-	Size2i half_size = Size2i(p_ssao_buffers.half_buffer_width, p_ssao_buffers.half_buffer_height);
+	const Size2i full_size = ssao_half_size ? (capacity + Size2i(3, 3)) / 4 : (capacity + Size2i(1, 1)) / 2;
+	const Size2i half_size = (full_size + Size2i(1, 1)) / 2;
 
 	// As we're not clearing these, and render buffers will return the cached texture if it already exists,
 	// we don't first check has_texture here
@@ -1156,7 +1168,7 @@ void SSEffects::ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers
 	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_DEINTERLEAVED_PONG, RD::DATA_FORMAT_R8G8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, full_size, 4 * view_count);
 	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_IMPORTANCE_MAP, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, half_size);
 	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_IMPORTANCE_PONG, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, half_size);
-	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_FINAL, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1);
+	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_FINAL, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, capacity);
 }
 
 void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, uint32_t p_view, RID p_normal_buffer, const Projection &p_projection, const SSAOSettings &p_settings) {
@@ -1460,42 +1472,40 @@ void SSEffects::ssr_set_half_size(bool p_half_size) {
 	ssr_half_size = p_half_size;
 }
 
+static uint32_t ssr_mipmap_count(Size2i p_size) {
+	uint32_t count = 1;
+	for (int axis = MIN(p_size.x, p_size.y); axis > 1; axis >>= 1) {
+		count++;
+	}
+	return count;
+}
+
 void SSEffects::ssr_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSRRenderBuffers &p_ssr_buffers, const RD::DataFormat p_color_format) {
-	if (p_ssr_buffers.half_size != ssr_half_size) {
+	const Size2i allocation = p_render_buffers->get_allocation_size();
+	if (p_ssr_buffers.half_size != ssr_half_size || (p_render_buffers->has_texture(RB_SCOPE_SSR, RB_HIZ) && p_render_buffers->get_texture_slice_size(RB_SCOPE_SSR, ssr_half_size ? RB_FINAL : RB_HIZ, 0) != allocation)) {
 		p_render_buffers->clear_context(RB_SCOPE_SSR);
 	}
 
 	Vector2i internal_size = p_render_buffers->get_internal_size();
 	p_ssr_buffers.size = ssr_half_size ? (internal_size / 2) : internal_size;
 
-	uint32_t cur_width = p_ssr_buffers.size.width;
-	uint32_t cur_height = p_ssr_buffers.size.height;
-	p_ssr_buffers.mipmaps = 1;
-
-	while (cur_width > 1 && cur_height > 1) {
-		if (cur_width > 1) {
-			cur_width /= 2;
-		}
-		if (cur_height > 1) {
-			cur_height /= 2;
-		}
-		++p_ssr_buffers.mipmaps;
-	}
-
+	const Size2i capacity = ssr_half_size ? allocation / 2 : allocation;
+	p_ssr_buffers.mipmaps = ssr_mipmap_count(p_ssr_buffers.size);
+	p_ssr_buffers.capacity_mipmaps = ssr_mipmap_count(capacity);
 	p_ssr_buffers.half_size = ssr_half_size;
 
 	uint32_t view_count = p_render_buffers->get_view_count();
 
 	if (ssr_half_size) {
-		p_render_buffers->create_texture(RB_SCOPE_SSR, RB_NORMAL_ROUGHNESS, RD::DATA_FORMAT_R8G8B8A8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, p_ssr_buffers.size, view_count);
+		p_render_buffers->create_texture(RB_SCOPE_SSR, RB_NORMAL_ROUGHNESS, RD::DATA_FORMAT_R8G8B8A8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, capacity, view_count);
 	}
 
-	p_render_buffers->create_texture(RB_SCOPE_SSR, RB_HIZ, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, p_ssr_buffers.size, view_count, p_ssr_buffers.mipmaps);
-	p_render_buffers->create_texture(RB_SCOPE_SSR, RB_SSR, p_color_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, p_ssr_buffers.size, view_count, p_ssr_buffers.mipmaps);
-	p_render_buffers->create_texture(RB_SCOPE_SSR, RB_MIP_LEVEL, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, p_ssr_buffers.size, view_count);
+	p_render_buffers->create_texture(RB_SCOPE_SSR, RB_HIZ, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, capacity, view_count, p_ssr_buffers.capacity_mipmaps);
+	p_render_buffers->create_texture(RB_SCOPE_SSR, RB_SSR, p_color_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, capacity, view_count, p_ssr_buffers.capacity_mipmaps);
+	p_render_buffers->create_texture(RB_SCOPE_SSR, RB_MIP_LEVEL, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, capacity, view_count);
 
 	if (ssr_half_size) {
-		p_render_buffers->create_texture(RB_SCOPE_SSR, RB_FINAL, p_color_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, internal_size, view_count);
+		p_render_buffers->create_texture(RB_SCOPE_SSR, RB_FINAL, p_color_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, allocation, view_count);
 	}
 }
 
@@ -1547,7 +1557,7 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 			RID dest_depth_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, 0);
 			RID dest_normal_roughness_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_NORMAL_ROUGHNESS, v, 0);
 
-			Size2i parent_size = RD::get_singleton()->texture_size(source_depth_texture);
+			Size2i parent_size = p_render_buffers->get_internal_size();
 			bool is_width_odd = (parent_size.width % 2) != 0;
 			bool is_height_odd = (parent_size.height % 2) != 0;
 
@@ -1610,7 +1620,7 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 
 			RID dest = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, m);
 
-			Size2i parent_size = RD::get_singleton()->texture_size(source);
+			const Size2i parent_size(p_ssr_buffers.size.x >> (m - 1), p_ssr_buffers.size.y >> (m - 1));
 			bool is_width_odd = (parent_size.width % 2) != 0;
 			bool is_height_odd = (parent_size.height % 2) != 0;
 
@@ -1664,12 +1674,15 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 		push_constant.view_index = v;
 
 		RID last_frame_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSLF, RB_LAST_FRAME, v, 0);
-		if (ssr_half_size && RD::get_singleton()->texture_size(last_frame_texture) != p_ssr_buffers.size) {
+		const Size2i previous_size = p_render_buffers->get_previous_active_region().size;
+		push_constant.history_size[0] = previous_size.x >> int(ssr_half_size);
+		push_constant.history_size[1] = previous_size.y >> int(ssr_half_size);
+		if (ssr_half_size && p_render_buffers->get_texture_format(RB_SCOPE_SSLF, RB_LAST_FRAME).mipmaps > 1) {
 			// SSIL is likely also enabled. The texture we need is in the second mipmap in this case.
 			last_frame_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSLF, RB_LAST_FRAME, v, 1);
 		}
 
-		RID hiz_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, 0, 1, p_ssr_buffers.mipmaps);
+		RID hiz_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, 0, 1, p_ssr_buffers.capacity_mipmaps);
 		RID normal_roughness_texture = ssr_half_size ? p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_NORMAL_ROUGHNESS, v, 0) : p_normal_roughness_slices[v];
 		RID ssr_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_SSR, v, 0);
 		RID mip_level_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_MIP_LEVEL, v, 0);
@@ -1697,8 +1710,8 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 	for (uint32_t v = 0; v < view_count; v++) {
 		for (uint32_t m = 1; m < p_ssr_buffers.mipmaps; m++) {
 			ScreenSpaceReflectionFilterPushConstant push_constant;
-			push_constant.screen_size[0] = MAX(1, p_ssr_buffers.size.width >> m);
-			push_constant.screen_size[1] = MAX(1, p_ssr_buffers.size.height >> m);
+			push_constant.parent_size[0] = p_ssr_buffers.size.width >> (m - 1);
+			push_constant.parent_size[1] = p_ssr_buffers.size.height >> (m - 1);
 			push_constant.mip_level = m;
 
 			RID source = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_SSR, v, m - 1);
@@ -1712,7 +1725,7 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssr.filter_pipeline.get_rid());
 			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(filter_shader, 0, u_source, u_dest), 0);
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(push_constant));
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, push_constant.screen_size[0], push_constant.screen_size[1], 1);
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, push_constant.parent_size[0] / 2, push_constant.parent_size[1] / 2, 1);
 
 			RD::get_singleton()->compute_list_end();
 		}
@@ -1739,7 +1752,7 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 			RID depth_texture = p_render_buffers->get_depth_texture(v);
 			RID depth_half_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, 0);
 			RID normal_roughness_half_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_NORMAL_ROUGHNESS, v, 0);
-			RID ssr_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_SSR, v, 0, 1, p_ssr_buffers.mipmaps);
+			RID ssr_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_SSR, v, 0, 1, p_ssr_buffers.capacity_mipmaps);
 			RID mip_level_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_MIP_LEVEL, v, 0);
 			RID output_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_FINAL, v, 0);
 
@@ -1764,7 +1777,8 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 
 /* Screen Space Shadows */
 void SSEffects::sscs_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSCSRenderBuffers &p_sscs_buffers, uint32_t p_contact_shadow_count) {
-	if (p_sscs_buffers.light_count != p_contact_shadow_count) {
+	const Size2i capacity = p_render_buffers->get_allocation_size();
+	if (p_sscs_buffers.light_count != p_contact_shadow_count || (p_render_buffers->has_texture(RB_SCOPE_SSCS, RB_SSCS) && p_render_buffers->get_texture_slice_size(RB_SCOPE_SSCS, RB_SSCS, 0) != capacity)) {
 		p_render_buffers->clear_context(RB_SCOPE_SSCS);
 	}
 
@@ -1776,8 +1790,8 @@ void SSEffects::sscs_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers
 	if (p_contact_shadow_count > 0) {
 		RD::TextureFormat tf;
 		tf.format = RD::DATA_FORMAT_R8_UNORM;
-		tf.width = p_sscs_buffers.size.width;
-		tf.height = p_sscs_buffers.size.height;
+		tf.width = capacity.width;
+		tf.height = capacity.height;
 		tf.array_layers = p_contact_shadow_count * view_count;
 		tf.texture_type = RD::TEXTURE_TYPE_2D_ARRAY;
 		tf.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;

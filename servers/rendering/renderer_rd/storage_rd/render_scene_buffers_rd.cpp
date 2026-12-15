@@ -30,6 +30,7 @@
 
 #include "render_scene_buffers_rd.h"
 #include "render_scene_buffers_rd.compat.inc"
+#include "beaver_render_pipeline/ResourceMetrics.h"
 
 #include "core/object/class_db.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
@@ -155,31 +156,103 @@ void RenderSceneBuffersRD::cleanup() {
 void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_config) {
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 
-	render_target = p_config->get_render_target();
-	force_hdr = texture_storage->render_target_is_using_hdr(render_target);
+	ERR_FAIL_COND_MSG(p_config->get_view_count() == 0, "Must have at least 1 view");
+	const RID next_target = p_config->get_render_target();
+	const Size2i output_size = p_config->get_target_size();
+	const Size2i active_size = p_config->get_internal_size();
+	const bool hdr = texture_storage->render_target_is_using_hdr(next_target);
+	const RSE::ViewportVRSMode next_vrs = texture_storage->render_target_get_vrs_mode(next_target);
+	const RSE::ViewportMSAA next_msaa = get_nearest_supported_msaa_3d(p_config->get_msaa_3d(), can_be_storage);
+	const BeaverResourceMetrics::Region region = BeaverResourceMetrics::GetRegion(next_target);
+	Size2i capacity = active_size;
+	const char *fallback = nullptr;
+	if (region.max_scale > 0) {
+		const Size2i limit = Size2i(output_size.x * region.max_scale, output_size.y * region.max_scale).maxi(1);
+		// 主附件逻辑上限。深度按 D32S8 的 8 字节保守计，解析深度按 R32 计。
+		const uint64_t color_bytes = RD::get_image_format_pixel_size(hdr ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : preferred_data_format);
+		const uint64_t samples = uint64_t(1) << msaa_to_samples(next_msaa);
+		const uint64_t pixel_bytes = samples == 1 ? color_bytes + 8 : color_bytes + 4 + samples * (color_bytes + 8);
+		if (!can_be_storage || next_vrs != RSE::VIEWPORT_VRS_DISABLED) {
+			fallback = "unsupported";
+		} else if (active_size.x > limit.x || active_size.y > limit.y) {
+			fallback = "above_limit";
+		} else if (uint64_t(limit.x) * limit.y * p_config->get_view_count() * pixel_bytes > region.budget_bytes) {
+			fallback = "budget";
+		} else {
+			capacity = limit;
+		}
+	}
 
-	target_size = p_config->get_target_size();
-	internal_size = p_config->get_internal_size();
+	const bool same_view = render_target == next_target && view_count == p_config->get_view_count() && force_hdr == hdr;
+	const bool same_storage = same_view && allocation_size == capacity;
+	const bool same_output = same_view && target_size == output_size;
+	const bool same_sampling = msaa_3d == next_msaa;
+	const bool same_mode = scaling_3d_mode == p_config->get_scaling_3d_mode();
+	const bool reuse = same_storage && same_output && same_sampling && same_mode && vrs_mode == next_vrs &&
+			use_taa == p_config->get_use_taa() && screen_space_aa == p_config->get_screen_space_aa() &&
+			use_debanding == p_config->get_use_debanding() && has_texture(RB_SCOPE_BUFFERS, RB_TEX_COLOR) && has_texture(RB_SCOPE_BUFFERS, RB_TEX_DEPTH);
+	const bool sampler_changed = texture_mipmap_bias != p_config->get_texture_mipmap_bias() || anisotropic_filtering_level != p_config->get_anisotropic_filtering_level();
+	if (!reuse) {
+		if (render_target.is_null()) {
+			allocation_reason = "initial";
+		} else if (!same_view) {
+			allocation_reason = "view_or_format";
+		} else if (!same_output) {
+			allocation_reason = "output";
+		} else if (!same_sampling) {
+			allocation_reason = "msaa";
+		} else if (!same_storage) {
+			allocation_reason = fallback ? fallback : "capacity";
+		} else {
+			allocation_reason = "pipeline";
+		}
+	}
+	render_target = next_target;
+	force_hdr = hdr;
+	target_size = output_size;
+	internal_size = active_size;
+	allocation_size = capacity;
 	view_count = p_config->get_view_count();
-
 	scaling_3d_mode = p_config->get_scaling_3d_mode();
-	msaa_3d = get_nearest_supported_msaa_3d(p_config->get_msaa_3d(), can_be_storage);
+	msaa_3d = next_msaa;
 	screen_space_aa = p_config->get_screen_space_aa();
-
 	fsr_sharpness = p_config->get_fsr_sharpness();
 	texture_mipmap_bias = p_config->get_texture_mipmap_bias();
 	anisotropic_filtering_level = p_config->get_anisotropic_filtering_level();
 	use_taa = p_config->get_use_taa();
 	use_debanding = p_config->get_use_debanding();
+	vrs_mode = next_vrs;
+	if (!reuse || sampler_changed) {
+		update_samplers();
+	}
+	BeaverResourceMetrics::Configured(render_target, allocation_size, internal_size, target_size, fallback ? fallback : (reuse ? "reuse" : allocation_reason));
+	if (reuse) {
+		return;
+	}
+	previous_active_size = internal_size;
 
-	ERR_FAIL_COND_MSG(view_count == 0, "Must have at least 1 view");
-
-	vrs_mode = texture_storage->render_target_get_vrs_mode(render_target);
-
-	update_samplers();
-
-	// cleanout any old buffers we had.
+	// 单采样与解析附件的格式或用途不同。仅在解析状态一致时沿用它们及其切片。
+	HashMap<NTKey, NamedTexture, NTKey> retained;
+	auto retain = [&](const StringName &p_name) {
+		const NTKey key(RB_SCOPE_BUFFERS, p_name);
+		if (NamedTexture *texture = named_textures.getptr(key)) {
+			retained.insert(key, *texture);
+			named_textures.erase(key);
+		}
+	};
+	if (same_output) {
+		retain(RB_TEX_COLOR_UPSCALED);
+	}
+	if (same_storage && (same_sampling || (texture_samples != RD::TEXTURE_SAMPLES_1 && next_msaa != RSE::VIEWPORT_MSAA_DISABLED))) {
+		retain(RB_TEX_COLOR);
+		retain(RB_TEX_DEPTH);
+		if (same_sampling && next_msaa != RSE::VIEWPORT_MSAA_DISABLED) {
+			retain(RB_TEX_COLOR_MSAA);
+			retain(RB_TEX_DEPTH_MSAA);
+		}
+	}
 	cleanup();
+	named_textures = std::move(retained);
 
 	// Create our color buffer.
 	const bool resolve_target = msaa_3d != RSE::VIEWPORT_MSAA_DISABLED;
@@ -218,6 +291,7 @@ void RenderSceneBuffersRD::configure_for_reflections(const Size2i p_reflection_s
 
 	target_size = p_reflection_size;
 	internal_size = p_reflection_size;
+	allocation_size = previous_active_size = internal_size;
 	render_target = RID();
 	scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
 	fsr_sharpness = 0.0;
@@ -291,7 +365,7 @@ bool RenderSceneBuffersRD::has_texture(const StringName &p_context, const String
 
 RID RenderSceneBuffersRD::create_texture(const StringName &p_context, const StringName &p_texture_name, const RD::DataFormat p_data_format, const uint32_t p_usage_bits, const RD::TextureSamples p_texture_samples, const Size2i p_size, const uint32_t p_layers, const uint32_t p_mipmaps, bool p_unique, bool p_discardable) {
 	// Keep some useful data, we use default values when these are 0.
-	Size2i size = p_size == Size2i(0, 0) ? internal_size : p_size;
+	Size2i size = p_size == Size2i(0, 0) ? allocation_size : p_size;
 	uint32_t layers = p_layers == 0 ? view_count : p_layers;
 	uint32_t mipmaps = p_mipmaps == 0 ? 1 : p_mipmaps;
 
@@ -339,7 +413,7 @@ RID RenderSceneBuffersRD::create_texture_from_format(const StringName &p_context
 	NamedTexture &named_texture = named_textures[key];
 	named_texture.format = p_texture_format;
 	named_texture.is_unique = p_unique;
-	named_texture.texture = RD::get_singleton()->texture_create(p_texture_format, p_view);
+	named_texture.texture = BeaverResourceMetrics::Create(render_target, p_context, p_texture_name, p_texture_format, p_view, allocation_reason);
 
 	Array arr = { p_context, p_texture_name };
 	RD::get_singleton()->set_resource_name(named_texture.texture, String("RenderBuffer {0}/{1}").format(arr));
@@ -517,7 +591,7 @@ void RenderSceneBuffersRD::allocate_blur_textures() {
 		return;
 	}
 
-	Size2i blur_size = internal_size;
+	Size2i blur_size = allocation_size;
 	if (RSE::scaling_3d_mode_type(scaling_3d_mode) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) {
 		// The blur texture should be as big as the target size when using an upscaler.
 		blur_size = target_size;
@@ -559,7 +633,7 @@ void RenderSceneBuffersRD::allocate_blur_textures() {
 			}
 
 			// create weight texture
-			weight_buffers[i].weight = RD::get_singleton()->texture_create(tf, RD::TextureView());
+			weight_buffers[i].weight = BeaverResourceMetrics::Create(render_target, RB_SCOPE_BUFFERS, SNAME("blur_weight"), tf, RD::TextureView(), allocation_reason);
 
 			// create frame buffer
 			Vector<RID> fb;
@@ -652,8 +726,8 @@ RID RenderSceneBuffersRD::get_color_subsampled() {
 	if (view_count > 1) {
 		tf.texture_type = RD::TEXTURE_TYPE_2D_ARRAY;
 	}
-	tf.width = internal_size.x;
-	tf.height = internal_size.y;
+	tf.width = allocation_size.x;
+	tf.height = allocation_size.y;
 	tf.array_layers = view_count;
 	tf.usage_bits = get_color_usage_bits(use_msaa, false, can_be_storage);
 	tf.is_subsampled = true;
@@ -669,8 +743,8 @@ RID RenderSceneBuffersRD::get_color_msaa_subsampled() {
 	if (view_count > 1) {
 		tf.texture_type = RD::TEXTURE_TYPE_2D_ARRAY;
 	}
-	tf.width = internal_size.x;
-	tf.height = internal_size.y;
+	tf.width = allocation_size.x;
+	tf.height = allocation_size.y;
 	tf.array_layers = view_count;
 	tf.samples = msaa_to_samples(msaa_3d);
 	tf.usage_bits = get_color_usage_bits(false, true, can_be_storage);
@@ -688,8 +762,8 @@ RID RenderSceneBuffersRD::get_depth_subsampled() {
 	if (view_count > 1) {
 		tf.texture_type = RD::TEXTURE_TYPE_2D_ARRAY;
 	}
-	tf.width = internal_size.x;
-	tf.height = internal_size.y;
+	tf.width = allocation_size.x;
+	tf.height = allocation_size.y;
 	tf.array_layers = view_count;
 	tf.usage_bits = get_depth_usage_bits(use_msaa, false, can_be_storage);
 	tf.is_subsampled = true;
@@ -705,8 +779,8 @@ RID RenderSceneBuffersRD::get_depth_msaa_subsampled() {
 	if (view_count > 1) {
 		tf.texture_type = RD::TEXTURE_TYPE_2D_ARRAY;
 	}
-	tf.width = internal_size.x;
-	tf.height = internal_size.y;
+	tf.width = allocation_size.x;
+	tf.height = allocation_size.y;
 	tf.array_layers = view_count;
 	tf.samples = msaa_to_samples(msaa_3d);
 	tf.usage_bits = get_depth_usage_bits(false, true, can_be_storage);

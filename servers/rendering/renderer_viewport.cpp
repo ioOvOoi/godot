@@ -29,6 +29,11 @@
 /**************************************************************************/
 
 #include "renderer_viewport.h"
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_GODOT_FSR_ENABLED
+#include "godot_fsr/Fsr.h"
+#endif
+#include "beaver_render_pipeline/ResourceMetrics.h"
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -298,6 +303,11 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			rb_config.set_internal_size(Size2i(render_width, render_height));
 			rb_config.set_target_size(Size2(target_width, target_height));
 			rb_config.set_view_count(p_viewport->view_count);
+#ifdef MODULE_GODOT_FSR_ENABLED
+			if (scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_FSR2) {
+				BeaverFsr::ReleaseTarget(p_viewport->render_target, true);
+			}
+#endif
 			rb_config.set_scaling_3d_mode(scaling_3d_mode);
 			rb_config.set_msaa_3d(msaa_3d);
 			rb_config.set_screen_space_aa(p_viewport->screen_space_aa);
@@ -793,6 +803,9 @@ DisplayServerEnums::WindowID RendererViewport::_get_containing_window(Viewport *
 }
 
 void RendererViewport::draw_viewports(bool p_swap_buffers) {
+#ifdef MODULE_GODOT_FSR_ENABLED
+	BeaverFsr::BeginFrame(GLOBAL_GET_CACHED(bool, "rendering/anti_aliasing/quality/fsr_3_1"));
+#endif
 	GodotProfileZoneGroupedFirst(_profile_zone, "prepare viewports");
 	timestamp_vp_map.clear();
 
@@ -1692,6 +1705,10 @@ bool RendererViewport::free(RID p_rid) {
 	if (viewport_owner.owns(p_rid)) {
 		Viewport *viewport = viewport_owner.get_or_null(p_rid);
 
+#ifdef MODULE_GODOT_FSR_ENABLED
+		BeaverFsr::ReleaseTarget(viewport->render_target);
+#endif
+		BeaverResourceMetrics::ReleaseTarget(viewport->render_target);
 		RSG::texture_storage->render_target_free(viewport->render_target);
 		RSG::light_storage->shadow_atlas_free(viewport->shadow_atlas);
 		if (viewport->render_buffers.is_valid()) {

@@ -30,6 +30,8 @@
 
 #include "rendering_device_driver_vulkan.h"
 
+#include "beaver_render_pipeline/PresentDepth.h"
+
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/os/os.h"
@@ -573,6 +575,14 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	enabled_device_extension_names.clear();
 
 	_register_requested_device_extension(VK_KHR_SWAPCHAIN_EXTENSION_NAME, true);
+	const String present_mode = OS::get_singleton()->get_environment("BEAVER_PRESENT");
+	trace_present = !present_mode.is_empty();
+	present_wait_ns = present_mode == "wait" ? 1000000 : 0;
+	const RenderingContextDriverVulkan::Functions &wsi = context_driver->functions_get();
+	if (wsi.GetPhysicalDeviceSurfaceCapabilities2KHR && wsi.GetPhysicalDeviceFeatures2 && wsi.GetDeviceProcAddr) {
+		_register_requested_device_extension(VK_KHR_PRESENT_ID_2_EXTENSION_NAME, false);
+		_register_requested_device_extension(VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME, false);
+	}
 	_register_requested_device_extension(VK_KHR_MULTIVIEW_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME, false);
@@ -685,6 +695,13 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	}
 
 	// Now check our requested extensions.
+	if (present_mode == "missing") {
+		// 仅供基准场景模拟驱动缺少等待扩展。
+		enabled_device_extension_names.erase(VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME);
+	}
+	if (trace_present) {
+		print_line(vformat("BR_PRESENT mode=%s requested=%s id_ext=%s wait_ext=%s", present_mode, requested_device_extensions.has(VK_KHR_PRESENT_ID_2_EXTENSION_NAME), enabled_device_extension_names.has(VK_KHR_PRESENT_ID_2_EXTENSION_NAME), enabled_device_extension_names.has(VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME)));
+	}
 	for (KeyValue<CharString, bool> &requested_extension : requested_device_extensions) {
 		if (!enabled_device_extension_names.has(requested_extension.key)) {
 			if (requested_extension.value) {
@@ -921,6 +938,14 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		// See also: https://github.com/godotengine/godot/issues/65409
 
 		void *next_features = nullptr;
+		VkPhysicalDevicePresentId2FeaturesKHR id_features = {};
+		VkPhysicalDevicePresentWait2FeaturesKHR wait_features = {};
+		if (enabled_device_extension_names.has(VK_KHR_PRESENT_ID_2_EXTENSION_NAME) && enabled_device_extension_names.has(VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME)) {
+			id_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR;
+			wait_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR;
+			id_features.pNext = &wait_features;
+			next_features = &id_features;
+		}
 		VkPhysicalDeviceVulkan12Features device_features_vk_1_2 = {};
 		VkPhysicalDeviceShaderFloat16Int8FeaturesKHR shader_features = {};
 		VkPhysicalDeviceBufferDeviceAddressFeaturesKHR buffer_device_address_features = {};
@@ -1037,6 +1062,10 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 		device_features_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
 		device_features_2.pNext = next_features;
 		functions.GetPhysicalDeviceFeatures2(physical_device, &device_features_2);
+		if (!id_features.presentId2 || !wait_features.presentWait2) {
+			enabled_device_extension_names.erase(VK_KHR_PRESENT_ID_2_EXTENSION_NAME);
+			enabled_device_extension_names.erase(VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME);
+		}
 
 		if (use_1_2_features) {
 #ifdef MACOS_ENABLED
@@ -1368,6 +1397,16 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 	}
 
 	void *create_info_next = nullptr;
+	VkPhysicalDevicePresentId2FeaturesKHR id_features = {};
+	VkPhysicalDevicePresentWait2FeaturesKHR wait_features = {};
+	if (enabled_device_extension_names.has(VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME)) {
+		id_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR;
+		id_features.presentId2 = VK_TRUE;
+		wait_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR;
+		wait_features.presentWait2 = VK_TRUE;
+		id_features.pNext = &wait_features;
+		create_info_next = &id_features;
+	}
 	VkPhysicalDeviceShaderFloat16Int8FeaturesKHR shader_features = {};
 	shader_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_KHR;
 	shader_features.pNext = create_info_next;
@@ -1552,6 +1591,12 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		device_functions.GetSwapchainImagesKHR = PFN_vkGetSwapchainImagesKHR(functions.GetDeviceProcAddr(vk_device, "vkGetSwapchainImagesKHR"));
 		device_functions.AcquireNextImageKHR = PFN_vkAcquireNextImageKHR(functions.GetDeviceProcAddr(vk_device, "vkAcquireNextImageKHR"));
 		device_functions.QueuePresentKHR = PFN_vkQueuePresentKHR(functions.GetDeviceProcAddr(vk_device, "vkQueuePresentKHR"));
+		if (wait_features.presentWait2) {
+			device_functions.WaitForPresent2KHR = PFN_vkWaitForPresent2KHR(functions.GetDeviceProcAddr(vk_device, "vkWaitForPresent2KHR"));
+		}
+		if (trace_present) {
+			print_line(vformat("BR_PRESENT device_enabled=%d entry=%s", wait_features.presentWait2, device_functions.WaitForPresent2KHR != nullptr));
+		}
 
 		if (enabled_device_extension_names.has(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME)) {
 			device_functions.CreateRenderPass2KHR = PFN_vkCreateRenderPass2KHR(functions.GetDeviceProcAddr(vk_device, "vkCreateRenderPass2KHR"));
@@ -3362,6 +3407,8 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 
 	if (p_swap_chains.size() > 0) {
 		thread_local LocalVector<VkSwapchainKHR> swapchains;
+		thread_local LocalVector<uint64_t> present_ids;
+		bool use_ids = device_functions.WaitForPresent2KHR != nullptr;
 		thread_local LocalVector<uint32_t> image_indices;
 		thread_local LocalVector<VkResult> results;
 		swapchains.clear();
@@ -3370,6 +3417,7 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
 			SwapChain *swap_chain = (SwapChain *)(p_swap_chains[i].id);
 			swapchains.push_back(swap_chain->vk_swapchain);
+			use_ids = use_ids && swap_chain->present_wait;
 			DEV_ASSERT(swap_chain->image_index < swap_chain->images.size());
 			image_indices.push_back(swap_chain->image_index);
 		}
@@ -3384,6 +3432,20 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		present_info.pSwapchains = swapchains.ptr();
 		present_info.pImageIndices = image_indices.ptr();
 		present_info.pResults = results.ptr();
+
+		// VkPresentId2KHR 要求整批交换链均带编号创建标志。
+		VkPresentId2KHR ids = {};
+		if (use_ids) {
+			present_ids.resize(swapchains.size());
+			for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
+				SwapChain *swap_chain = (SwapChain *)(p_swap_chains[i].id);
+				present_ids[i] = ++swap_chain->present_id;
+			}
+			ids.sType = VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR;
+			ids.swapchainCount = swapchains.size();
+			ids.pPresentIds = present_ids.ptr();
+			present_info.pNext = &ids;
+		}
 
 		device_queue.submit_mutex.lock();
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
@@ -3403,6 +3465,24 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 		for (uint32_t i = 0; i < p_swap_chains.size(); i++) {
 			SwapChain *swap_chain = (SwapChain *)(p_swap_chains[i].id);
 			swap_chain->image_index = UINT_MAX;
+			if (use_ids && (err == VK_SUCCESS || err == VK_SUBOPTIMAL_KHR) && (results[i] == VK_SUCCESS || results[i] == VK_SUBOPTIMAL_KHR)) {
+				swap_chain->pending_id = present_ids[i];
+				swap_chain->unconfirmed++;
+				swap_chain->report_depth = swap_chain->main_window && p_swap_chains.size() == 1;
+				if (trace_present) {
+					swap_chain->submitted_usec = OS::get_singleton()->get_ticks_usec();
+				}
+			} else {
+				swap_chain->pending_id = 0;
+				swap_chain->unconfirmed = 0;
+				swap_chain->report_depth = false;
+			}
+			if (swap_chain->main_window && swap_chain->present_wait && !swap_chain->report_depth) {
+				BeaverPresentDepth::Store(-1);
+			}
+			if (trace_present) {
+				print_line(vformat("BR_PRESENT chain=%d submitted=%d result=%d", uint64_t(swap_chain->vk_swapchain), swap_chain->pending_id, results[i]));
+			}
 			if (results[i] == VK_ERROR_OUT_OF_DATE_KHR) {
 				context_driver->surface_set_needs_resize(swap_chain->surface, true);
 				any_result_is_out_of_date = true;
@@ -3687,6 +3767,13 @@ bool RenderingDeviceDriverVulkan::_determine_swap_chain_format(RenderingContextD
 }
 
 void RenderingDeviceDriverVulkan::_swap_chain_release(SwapChain *swap_chain) {
+	if (swap_chain->main_window) {
+		BeaverPresentDepth::Store(-1);
+	}
+	swap_chain->present_wait = false;
+	swap_chain->present_id = 0;
+	swap_chain->pending_id = 0;
+	swap_chain->unconfirmed = 0;
 	// Destroy views and framebuffers associated to the swapchain's images.
 	for (FramebufferID framebuffer : swap_chain->framebuffers) {
 		framebuffer_free(framebuffer);
@@ -3739,6 +3826,7 @@ RenderingDeviceDriver::SwapChainID RenderingDeviceDriverVulkan::swap_chain_creat
 	// Create an empty swap chain until it is resized.
 	SwapChain *swap_chain = memnew(SwapChain);
 	swap_chain->surface = p_surface;
+	swap_chain->main_window = p_surface == context_driver->surface_get_from_window(DisplayServerEnums::MAIN_WINDOW_ID);
 	return SwapChainID(swap_chain);
 }
 
@@ -3916,8 +4004,32 @@ Error RenderingDeviceDriverVulkan::swap_chain_resize(CommandQueueID p_cmd_queue,
 	swap_create_info.compositeAlpha = composite_alpha;
 	swap_create_info.presentMode = present_mode;
 	swap_create_info.clipped = true;
+	if (device_functions.WaitForPresent2KHR) {
+		VkSurfaceCapabilitiesPresentWait2KHR wait_caps = {};
+		wait_caps.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_WAIT_2_KHR;
+		VkSurfaceCapabilitiesPresentId2KHR id_caps = {};
+		id_caps.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_ID_2_KHR;
+		id_caps.pNext = &wait_caps;
+		VkSurfaceCapabilities2KHR caps = {};
+		caps.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR;
+		caps.pNext = &id_caps;
+		VkPhysicalDeviceSurfaceInfo2KHR info = {};
+		info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR;
+		info.surface = surface->vk_surface;
+		VkResult query = functions.GetPhysicalDeviceSurfaceCapabilities2KHR(physical_device, &info, &caps);
+		if (query == VK_SUCCESS && id_caps.presentId2Supported && wait_caps.presentWait2Supported) {
+			swap_create_info.flags |= VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR | VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR;
+			swap_chain->present_wait = true;
+		}
+		if (trace_present) {
+			print_line(vformat("BR_PRESENT surface_result=%d id=%d wait=%d flags=%d", query, id_caps.presentId2Supported, wait_caps.presentWait2Supported, swap_create_info.flags));
+		}
+	}
 	err = device_functions.CreateSwapchainKHR(vk_device, &swap_create_info, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_SWAPCHAIN_KHR), &swap_chain->vk_swapchain);
 	ERR_FAIL_COND_V_MSG(err != VK_SUCCESS, ERR_CANT_CREATE, vformat("Couldn't create Vulkan swapchain (VkResult error %d).", err));
+	if (trace_present) {
+		print_line(vformat("BR_PRESENT created=%d main=%s enabled=%s", uint64_t(swap_chain->vk_swapchain), swap_chain->main_window, swap_chain->present_wait));
+	}
 
 #if defined(SWAPPY_FRAME_PACING_ENABLED)
 	if (swappy_frame_pacer_enable) {
@@ -4069,6 +4181,43 @@ RDD::FramebufferID RenderingDeviceDriverVulkan::swap_chain_acquire_framebuffer(C
 		// The surface does not have a valid swap chain or it indicates it requires a resize.
 		r_resize_required = true;
 		return FramebufferID();
+	}
+
+	// 即使零超时，部分驱动也会阻塞最新帧。只查询上一笔连续成功的提交。
+	if (swap_chain->pending_id && swap_chain->unconfirmed > 1) {
+		VkPresentWait2InfoKHR wait = {};
+		wait.sType = VK_STRUCTURE_TYPE_PRESENT_WAIT_2_INFO_KHR;
+		const uint64_t probe_id = swap_chain->pending_id - 1;
+		wait.presentId = probe_id;
+		wait.timeout = present_wait_ns;
+		const uint64_t start = trace_present ? OS::get_singleton()->get_ticks_usec() : 0;
+		// 查询未确认的呈现请求。零超时返回 VK_TIMEOUT 只表示尚未完成，不能当作丢帧。
+		VkResult result = device_functions.WaitForPresent2KHR(vk_device, swap_chain->vk_swapchain, &wait);
+		const VkResult latest = result;
+		// 最新帧仍未确认，计入深度上界。旧编号只做零超时查询，深度封顶为 4。
+		int depth = 1;
+		while (result == VK_TIMEOUT) {
+			depth++;
+			if (depth == 4 || uint64_t(depth) == swap_chain->unconfirmed) {
+				break;
+			}
+			wait.presentId--;
+			wait.timeout = 0;
+			result = device_functions.WaitForPresent2KHR(vk_device, swap_chain->vk_swapchain, &wait);
+		}
+		if (result != VK_SUCCESS && result != VK_TIMEOUT) {
+			swap_chain->present_wait = false;
+			depth = -1;
+		}
+		if (swap_chain->report_depth) {
+			BeaverPresentDepth::Store(depth);
+		}
+		if (trace_present) {
+			const uint64_t now = OS::get_singleton()->get_ticks_usec();
+			print_line(vformat("BR_PRESENT chain=%d id=%d wait=%d last_result=%d depth=%d wait_us=%d latest_age_us=%d", uint64_t(swap_chain->vk_swapchain), probe_id, latest, result, depth, now - start, now - swap_chain->submitted_usec));
+		}
+		swap_chain->unconfirmed = MAX(depth, 0);
+		swap_chain->pending_id = 0;
 	}
 
 	VkResult err;

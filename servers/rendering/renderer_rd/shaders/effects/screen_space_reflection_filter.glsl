@@ -4,13 +4,15 @@
 
 #VERSION_DEFINES
 
+#include "active_region_inc.glsl"
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D source;
 layout(rgba16f, set = 0, binding = 1) uniform restrict writeonly image2D dest;
 
 layout(push_constant, std430) uniform Params {
-	ivec2 screen_size;
+	ivec2 parent_size;
 	uint mip_level;
 	int pad;
 }
@@ -102,7 +104,8 @@ vec4 apply_gaus_vert(ivec2 local) {
 }
 
 vec4 get_sample(ivec2 pixel_pos) {
-	return textureLod(source, (vec2(pixel_pos) + 0.5) / params.screen_size, 0);
+	vec2 uv = (vec2(pixel_pos) + 0.5) / (params.parent_size / 2);
+	return textureLod(source, active_region_uv(uv, vec2(params.parent_size), textureSize(source, 0)), 0);
 }
 
 void main() {
@@ -123,7 +126,7 @@ void main() {
 	memoryBarrierShared();
 	barrier();
 
-	if (any(greaterThanEqual(global, params.screen_size))) {
+	if (any(greaterThanEqual(global, params.parent_size / 2))) {
 		return;
 	}
 

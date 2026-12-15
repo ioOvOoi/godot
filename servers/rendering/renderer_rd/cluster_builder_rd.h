@@ -196,6 +196,7 @@ private:
 
 	Size2i screen_size;
 	Size2i cluster_screen_size;
+	Size2i raster_size;
 
 	RID framebuffer;
 	RID cluster_render_buffer; // Used for creating.
@@ -229,6 +230,7 @@ private:
 	RID debug_uniform_set;
 
 public:
+	void set_active_size(Size2i p_screen_size);
 	void setup(Size2i p_screen_size, uint32_t p_max_elements, RID p_depth_buffer, RID p_depth_buffer_sampler, RID p_color_buffer);
 
 	void begin(const Transform3D &p_view_transform, const Projection &p_cam_projection, bool p_flip_y);

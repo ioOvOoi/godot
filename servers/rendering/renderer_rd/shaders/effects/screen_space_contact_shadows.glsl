@@ -4,6 +4,8 @@
 
 #VERSION_DEFINES
 
+#include "active_region_inc.glsl"
+
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D depth_buffer;
@@ -129,7 +131,7 @@ void main() {
 	float depth_thickness_scale[READ_COUNT];
 
 	bool is_edge = false;
-	ivec2 write_xy = ivec2(pixel_pos);
+	ivec2 write_xy = ivec2(floor(pixel_pos));
 	const float edge_skip = 1e20;
 	for (int i = 0; i < READ_COUNT; i++) {
 		vec2 read_xy = floor(pixel_pos);
@@ -140,10 +142,10 @@ void main() {
 
 		vec2 depths;
 		vec2 uv = (read_xy + 0.5) / vec2(params.screen_size);
-		depths.x = textureLod(depth_buffer, uv, 0.0).x;
+		depths.x = textureLod(depth_buffer, active_region_uv(uv, vec2(params.screen_size), textureSize(depth_buffer, 0)), 0.0).x;
 
 		vec2 uv_neighbor = (vec2(ivec2(read_xy) + neighbor_offset) + 0.5) / vec2(params.screen_size);
-		depths.y = textureLod(depth_buffer, uv_neighbor, 0.0).x;
+		depths.y = textureLod(depth_buffer, active_region_uv(uv_neighbor, vec2(params.screen_size), textureSize(depth_buffer, 0)), 0.0).x;
 
 		depth_thickness_scale[i] = abs(DEPTH_FAR - depths.x);
 		bool use_point_filter = abs(depths.x - depths.y) > depth_thickness_scale[i] * BILINEAR_THRESHOLD;
@@ -184,7 +186,7 @@ void main() {
 	barrier();
 
 	// Check if a pixel is beyond the far plane (can't be shaded)
-	if (sampling_depth[0] <= DEPTH_FAR) {
+	if (any(lessThan(write_xy, ivec2(0))) || any(greaterThanEqual(write_xy, ivec2(params.screen_size))) || sampling_depth[0] <= DEPTH_FAR) {
 		return;
 	}
 
