@@ -26,7 +26,7 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(push_constant, std430) uniform Params {
-	vec2 pixel_size;
+	ivec2 screen_size;
 	float z_far;
 	float z_near;
 	bool orthogonal;
@@ -182,15 +182,19 @@ void prepare_depths(vec4 p_samples, uvec2 p_tid) {
 #endif
 #endif
 
+float fetch_depth(ivec2 pos) {
+	return texelFetch(source_depth, min(pos, params.screen_size - 1), 0).x;
+}
+
 void main() {
 #ifdef USE_HALF_BUFFERS
 // Half buffers means that we divide depth into two half res buffers (we only capture 1/4 of pixels).
 #ifdef USE_HALF_SIZE
-	float sample_00 = texelFetch(source_depth, ivec2(4 * gl_GlobalInvocationID.x + 0, 4 * gl_GlobalInvocationID.y + 0), 0).x;
-	float sample_11 = texelFetch(source_depth, ivec2(4 * gl_GlobalInvocationID.x + 2, 4 * gl_GlobalInvocationID.y + 2), 0).x;
+	float sample_00 = fetch_depth(ivec2(4 * gl_GlobalInvocationID.x + 0, 4 * gl_GlobalInvocationID.y + 0));
+	float sample_11 = fetch_depth(ivec2(4 * gl_GlobalInvocationID.x + 2, 4 * gl_GlobalInvocationID.y + 2));
 #else
-	float sample_00 = texelFetch(source_depth, ivec2(2 * gl_GlobalInvocationID.x + 0, 2 * gl_GlobalInvocationID.y + 0), 0).x;
-	float sample_11 = texelFetch(source_depth, ivec2(2 * gl_GlobalInvocationID.x + 1, 2 * gl_GlobalInvocationID.y + 1), 0).x;
+	float sample_00 = fetch_depth(ivec2(2 * gl_GlobalInvocationID.x + 0, 2 * gl_GlobalInvocationID.y + 0));
+	float sample_11 = fetch_depth(ivec2(2 * gl_GlobalInvocationID.x + 1, 2 * gl_GlobalInvocationID.y + 1));
 #endif
 	sample_00 = screen_space_to_view_space_depth(sample_00);
 	sample_11 = screen_space_to_view_space_depth(sample_11);
@@ -202,18 +206,24 @@ void main() {
 	ivec2 depth_buffer_coord = 4 * ivec2(gl_GlobalInvocationID.xy);
 	ivec2 output_coord = ivec2(gl_GlobalInvocationID);
 
-	vec2 uv = (vec2(depth_buffer_coord) + 0.5f) * params.pixel_size;
 	vec4 samples;
-	samples.x = textureLodOffset(source_depth, uv, 0, ivec2(0, 2)).x;
-	samples.y = textureLodOffset(source_depth, uv, 0, ivec2(2, 2)).x;
-	samples.z = textureLodOffset(source_depth, uv, 0, ivec2(2, 0)).x;
-	samples.w = textureLodOffset(source_depth, uv, 0, ivec2(0, 0)).x;
+	samples.x = fetch_depth(depth_buffer_coord + ivec2(0, 2));
+	samples.y = fetch_depth(depth_buffer_coord + ivec2(2, 2));
+	samples.z = fetch_depth(depth_buffer_coord + ivec2(2, 0));
+	samples.w = fetch_depth(depth_buffer_coord);
 #else
 	ivec2 depth_buffer_coord = 2 * ivec2(gl_GlobalInvocationID.xy);
 	ivec2 output_coord = ivec2(gl_GlobalInvocationID);
 
-	vec2 uv = (vec2(depth_buffer_coord) + 0.5f) * params.pixel_size;
-	vec4 samples = textureGather(source_depth, uv);
+	vec4 samples;
+	if (all(lessThan(depth_buffer_coord + 1, params.screen_size))) {
+		samples = textureGather(source_depth, (vec2(depth_buffer_coord) + 1.0) / vec2(textureSize(source_depth, 0)));
+	} else {
+		samples.x = fetch_depth(depth_buffer_coord + ivec2(0, 1));
+		samples.y = fetch_depth(depth_buffer_coord + ivec2(1, 1));
+		samples.z = fetch_depth(depth_buffer_coord + ivec2(1, 0));
+		samples.w = fetch_depth(depth_buffer_coord);
+	}
 #endif //USE_HALF_SIZE
 #ifdef GENERATE_MIPS
 	prepare_depths_and_mips(samples, output_coord, gl_LocalInvocationID.xy);

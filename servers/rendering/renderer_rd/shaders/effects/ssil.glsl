@@ -24,6 +24,8 @@
 
 #VERSION_DEFINES
 
+#include "active_region_inc.glsl"
+
 #define SSIL_MAIN_DISK_SAMPLE_COUNT (32)
 const vec4 sample_pattern[SSIL_MAIN_DISK_SAMPLE_COUNT] = {
 	vec4(0.78488064, 0.56661671, 1.500000, -0.126083), vec4(0.26022232, -0.29575172, 1.500000, -1.064030), vec4(0.10459357, 0.08372527, 1.110000, -2.730563), vec4(-0.68286800, 0.04963045, 1.090000, -0.498827),
@@ -99,7 +101,7 @@ layout(push_constant, std430) uniform Params {
 	vec2 NDC_to_view_mul;
 	vec2 NDC_to_view_add;
 
-	vec2 pad2;
+	vec2 history_mip_size;
 	float z_near;
 	float z_far;
 
@@ -161,13 +163,13 @@ vec4 calculate_edges(const float p_center_z, const float p_left_z, const float p
 }
 
 vec3 load_normal(ivec2 p_pos) {
-	vec3 encoded_normal = normalize(imageLoad(source_normal, p_pos).xyz * 2.0 - 1.0);
+	vec3 encoded_normal = normalize(imageLoad(source_normal, clamp(p_pos, ivec2(0), params.screen_size - 1)).xyz * 2.0 - 1.0);
 	encoded_normal.z = -encoded_normal.z;
 	return encoded_normal;
 }
 
 vec3 load_normal(ivec2 p_pos, ivec2 p_offset) {
-	vec3 encoded_normal = normalize(imageLoad(source_normal, p_pos + p_offset).xyz * 2.0 - 1.0);
+	vec3 encoded_normal = normalize(imageLoad(source_normal, clamp(p_pos + p_offset, ivec2(0), params.screen_size - 1)).xyz * 2.0 - 1.0);
 	encoded_normal.z = -encoded_normal.z;
 	return encoded_normal;
 }
@@ -208,7 +210,7 @@ void SSIL_tap_inner(const int p_quality_level, inout vec3 r_color_sum, inout flo
 
 	r_obscurance_sum += obscurance * weight;
 
-	vec3 sample_color = textureLod(last_frame, reprojected_sampling_uv, 5.0).rgb;
+	vec3 sample_color = textureLod(last_frame, active_region_uv(reprojected_sampling_uv, params.history_mip_size, textureSize(last_frame, 5)), 5.0).rgb;
 	// Reduce impact of fireflies by tonemapping before averaging: http://graphicrants.blogspot.com/2013/12/tone-mapping.html
 	sample_color /= (1.0 + dot(sample_color, vec3(0.299, 0.587, 0.114)));
 	r_color_sum += sample_color * obscurance * weight * mix(1.0, smoothstep(0.0, 0.1, -dot(sample_normal, normalize(hit_delta))), params.normal_rejection_amount);

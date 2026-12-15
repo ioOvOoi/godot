@@ -203,7 +203,7 @@ private:
 	/* SS Downsampler */
 
 	struct SSEffectsDownsamplePushConstant {
-		float pixel_size[2];
+		int32_t screen_size[2];
 		float z_far;
 		float z_near;
 		uint32_t orthogonal;
@@ -270,7 +270,7 @@ private:
 		float NDC_to_view_mul[2];
 		float NDC_to_view_add[2];
 
-		float pad2[2];
+		float history_mip_size[2];
 		float z_near;
 		float z_far;
 
@@ -478,7 +478,8 @@ private:
 		float depth_tolerance;
 		int32_t orthogonal;
 		uint32_t view_index;
-		int32_t pad[3];
+		int32_t pad;
+		int32_t history_size[2];
 	};
 
 	struct ScreenSpaceReflectionFilterPushConstant {

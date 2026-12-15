@@ -80,8 +80,11 @@ private:
 	Size2i target_size = Size2i(0, 0);
 	uint32_t view_count = 1;
 
-	// The internal size of the textures we render 3D to in case we render at a lower resolution and upscale
-	Size2i internal_size = Size2i(0, 0);
+	// 有效区随比例变化，附件容量只在配置不兼容时变化。
+	Size2i internal_size;
+	Size2i allocation_size;
+	Size2i previous_active_size;
+	const char *allocation_reason = "initial";
 	RSE::ViewportScaling3DMode scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
 	float fsr_sharpness = 0.2f;
 	float texture_mipmap_bias = 0.0f;
@@ -240,6 +243,10 @@ public:
 	_FORCE_INLINE_ RID get_render_target() const { return render_target; }
 	_FORCE_INLINE_ uint32_t get_view_count() const { return view_count; }
 	_FORCE_INLINE_ Size2i get_internal_size() const { return internal_size; }
+	_FORCE_INLINE_ Size2i get_allocation_size() const { return allocation_size; }
+	_FORCE_INLINE_ Rect2i get_active_region() const { return Rect2i(Point2i(), internal_size); }
+	_FORCE_INLINE_ Rect2i get_previous_active_region() const { return Rect2i(Point2i(), previous_active_size); }
+	_FORCE_INLINE_ void commit_active_region() { previous_active_size = internal_size; }
 	_FORCE_INLINE_ Size2i get_target_size() const { return target_size; }
 	_FORCE_INLINE_ RSE::ViewportScaling3DMode get_scaling_3d_mode() const { return scaling_3d_mode; }
 	_FORCE_INLINE_ float get_fsr_sharpness() const { return fsr_sharpness; }

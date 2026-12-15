@@ -19,6 +19,7 @@ void main() {
 #VERSION_DEFINES
 
 #include "motion_vector_inc.glsl"
+#include "active_region_inc.glsl"
 
 layout(location = 0) in vec2 uv_interp;
 
@@ -55,10 +56,10 @@ void main() {
 	vec2 pos_pixel = uv_interp * params.resolution;
 	vec2 cell_pos_pixel = floor(pos_pixel / cell_size) * cell_size + (cell_size * 0.5f);
 	vec2 cell_pos_uv = cell_pos_pixel / params.resolution;
-	vec2 cell_pos_velocity = textureLod(source_velocity, cell_pos_uv, 0.0f).xy;
+	vec2 cell_pos_velocity = textureLod(source_velocity, active_region_uv(cell_pos_uv, params.resolution, textureSize(source_velocity, 0)), 0.0f).xy;
 	bool derive_velocity = bool(params.force_derive_from_depth) || all(lessThanEqual(cell_pos_velocity, vec2(-1.0f, -1.0f)));
 	if (derive_velocity) {
-		float depth = textureLod(source_depth, cell_pos_uv, 0.0f).x;
+		float depth = textureLod(source_depth, active_region_uv(cell_pos_uv, params.resolution, textureSize(source_depth, 0)), 0.0f).x;
 		cell_pos_velocity = derive_motion_vector(cell_pos_uv, depth, params.reprojection_matrix);
 	}
 

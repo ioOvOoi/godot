@@ -341,7 +341,8 @@ void RendererSceneRenderRD::_render_buffers_ensure_screen_texture(const RenderDa
 			uint32_t usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
 			usage_bits |= can_use_storage ? RD::TEXTURE_USAGE_STORAGE_BIT : RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
 			// This needs to have mipmaps if any shader needs textureLod to work on screen_texture
-			uint32_t mipmaps_required = Image::get_image_required_mipmaps(size.x, size.y, Image::FORMAT_RGBAH);
+			const Size2i capacity = rb->get_allocation_size();
+			uint32_t mipmaps_required = Image::get_image_required_mipmaps(capacity.x, capacity.y, Image::FORMAT_RGBAH);
 			rb->create_texture(RB_SCOPE_BUFFERS, RB_TEX_BACK_COLOR, rb->get_base_data_format(), usage_bits, RenderingDeviceCommons::TEXTURE_SAMPLES_1, { 0, 0 }, 0U, mipmaps_required);
 		}
 	}
@@ -366,7 +367,7 @@ void RendererSceneRenderRD::_render_buffers_copy_screen_texture(const RenderData
 	// dedicated backbuffer copy texture instead if the blur texture is not an option so shader effects work correctly.
 	Size2i target_size = rb->get_target_size();
 	bool internal_size_matches = (size.width == target_size.width) && (size.height == target_size.height);
-	bool reuse_blur_texture = !rb->has_upscaled_texture() || internal_size_matches;
+	bool reuse_blur_texture = (!rb->has_upscaled_texture() || internal_size_matches) && !rb->has_texture(RB_SCOPE_BUFFERS, RB_TEX_BACK_COLOR);
 	if (reuse_blur_texture) {
 		texture_name = RB_TEX_BLUR_0;
 	} else {
@@ -379,7 +380,9 @@ void RendererSceneRenderRD::_render_buffers_copy_screen_texture(const RenderData
 		RID dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, texture_name, v, 0);
 
 		if (can_use_storage) {
-			copy_effects->copy_to_rect(texture, dest, Rect2i(0, 0, size.x, size.y));
+			// 材质按整张屏幕副本采样，先填满第零级，再逐级降采样。
+			const Size2i dest_size = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, texture_name, 0);
+			copy_effects->copy_to_rect(texture, dest, Rect2i(Vector2i(), dest_size), false, false, false, false, false, false, size);
 		} else {
 			RID fb = FramebufferCacheRD::get_singleton()->get_cache(dest);
 			copy_effects->copy_to_fb_rect(texture, fb, Rect2i(0, 0, size.x, size.y));
@@ -436,7 +439,7 @@ void RendererSceneRenderRD::_render_buffers_copy_depth_texture(const RenderDataR
 		RID depth_back_texture = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BACK_DEPTH, v, 0);
 
 		if (can_use_storage) {
-			copy_effects->copy_depth_to_rect(depth_texture, depth_back_texture, Rect2i(0, 0, size.x, size.y));
+			copy_effects->copy_depth_to_rect(depth_texture, depth_back_texture, Rect2i(Vector2i(), rb->get_allocation_size()), false, size);
 		} else {
 			RID depth_back_fb = FramebufferCacheRD::get_singleton()->get_cache(depth_back_texture);
 			if (p_use_msaa) {
@@ -608,7 +611,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				Size2i vp_size = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, 0);
 				RID source = rb->get_internal_texture(l);
 				RID dest = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, 0);
-				copy_effects->gaussian_glow(source, dest, vp_size, environment_get_glow_strength(p_render_data->environment), true, environment_get_glow_hdr_luminance_cap(p_render_data->environment), environment_get_exposure(p_render_data->environment), environment_get_glow_bloom(p_render_data->environment), environment_get_glow_hdr_bleed_threshold(p_render_data->environment), environment_get_glow_hdr_bleed_scale(p_render_data->environment), luminance_texture, auto_exposure_scale);
+				copy_effects->gaussian_glow(source, dest, vp_size, environment_get_glow_strength(p_render_data->environment), true, environment_get_glow_hdr_luminance_cap(p_render_data->environment), environment_get_exposure(p_render_data->environment), environment_get_glow_bloom(p_render_data->environment), environment_get_glow_hdr_bleed_threshold(p_render_data->environment), environment_get_glow_hdr_bleed_scale(p_render_data->environment), luminance_texture, auto_exposure_scale, rb->get_internal_size());
 
 				for (int i = 1; i < (max_glow_index + 1); i++) {
 					source = dest;

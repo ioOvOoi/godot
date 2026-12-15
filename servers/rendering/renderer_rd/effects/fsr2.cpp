@@ -800,11 +800,11 @@ FSR2Effect::~FSR2Effect() {
 	}
 }
 
-FSR2Context *FSR2Effect::create_context(Size2i p_internal_size, Size2i p_target_size) {
+FSR2Context *FSR2Effect::create_context(Size2i p_max_render_size, Size2i p_target_size) {
 	FSR2Context *context = memnew(RendererRD::FSR2Context);
-	context->fsr_desc.flags = FFX_FSR2_ENABLE_HIGH_DYNAMIC_RANGE | FFX_FSR2_ENABLE_DEPTH_INVERTED;
-	context->fsr_desc.maxRenderSize.width = p_internal_size.x;
-	context->fsr_desc.maxRenderSize.height = p_internal_size.y;
+	context->fsr_desc.flags = FFX_FSR2_ENABLE_HIGH_DYNAMIC_RANGE | FFX_FSR2_ENABLE_DEPTH_INVERTED | FFX_FSR2_ENABLE_DYNAMIC_RESOLUTION;
+	context->fsr_desc.maxRenderSize.width = p_max_render_size.x;
+	context->fsr_desc.maxRenderSize.height = p_max_render_size.y;
 	context->fsr_desc.displaySize.width = p_target_size.x;
 	context->fsr_desc.displaySize.height = p_target_size.y;
 	context->fsr_desc.device = &device;
@@ -856,12 +856,12 @@ void FSR2Effect::upscale(const Parameters &p_params) {
 	dispatch_desc.jitterOffset.y = p_params.jitter.y;
 	dispatch_desc.motionVectorScale.x = float(p_params.internal_size.width);
 	dispatch_desc.motionVectorScale.y = float(p_params.internal_size.height);
-	dispatch_desc.reset = p_params.reset_accumulation;
+	dispatch_desc.reset = p_params.reset_accumulation || p_params.context->reset_history;
 	dispatch_desc.renderSize.width = p_params.internal_size.width;
 	dispatch_desc.renderSize.height = p_params.internal_size.height;
 	dispatch_desc.enableSharpening = (p_params.sharpness > 1e-6f);
 	dispatch_desc.sharpness = p_params.sharpness;
-	dispatch_desc.frameTimeDelta = p_params.delta_time;
+	dispatch_desc.frameTimeDelta = p_params.delta_time * 1000.0f;
 	dispatch_desc.preExposure = 1.0f;
 	dispatch_desc.cameraNear = p_params.z_near;
 	dispatch_desc.cameraFar = p_params.z_far;
@@ -877,4 +877,5 @@ void FSR2Effect::upscale(const Parameters &p_params) {
 
 	FfxErrorCode result = ffxFsr2ContextDispatch(&p_params.context->fsr_context, &dispatch_desc);
 	ERR_FAIL_COND(result != FFX_OK);
+	p_params.context->reset_history = false;
 }

@@ -4,6 +4,8 @@
 
 #VERSION_DEFINES
 
+#include "active_region_inc.glsl"
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D source_last_frame;
@@ -30,8 +32,7 @@ layout(push_constant, std430) uniform Params {
 	bool orthogonal;
 	int view_index;
 	int pad1;
-	int pad2;
-	int pad3;
+	ivec2 history_size;
 }
 params;
 
@@ -186,7 +187,7 @@ void main() {
 
 			vec2 cell_count = compute_cell_count(cur_level);
 			vec2 cell_index = floor(cur_screen_pos.xy * cell_count);
-			float cell_depth = texelFetch(source_hiz, ivec2(cell_index), cur_level).x;
+			float cell_depth = texelFetch(source_hiz, clamp(ivec2(cell_index), ivec2(0), ivec2(cell_count) - 1), cur_level).x;
 			float depth_t = (cell_depth - screen_pos.z) * screen_ray_dir.z; // Z is either -1.0 or 1.0 so we don't need to do a divide.
 
 			vec2 new_cell_index = cell_index + clamp(cell_step, vec2(0.0), vec2(1.0));
@@ -235,7 +236,7 @@ void main() {
 		// Hit validation logic is referenced from here:
 		// https://github.com/GPUOpen-Effects/FidelityFX-SSSR/blob/master/ffx-sssr/ffx_sssr.h
 
-		ivec2 cur_pixel_pos = ivec2(cur_screen_pos.xy * params.screen_size);
+		ivec2 cur_pixel_pos = clamp(ivec2(cur_screen_pos.xy * params.screen_size), ivec2(0), params.screen_size - 1);
 
 		float hit_depth = texelFetch(source_hiz, cur_pixel_pos, 0).x;
 		if (t >= t_max || hit_depth == 0.0) {
@@ -284,7 +285,7 @@ void main() {
 		validity *= fade * margin_blend;
 
 		if (validity > 0.0) {
-			color = vec4(textureLod(source_last_frame, reprojected_pos.xy, 0).xyz, 1.0) * validity;
+			color = vec4(textureLod(source_last_frame, active_region_uv(reprojected_pos.xy, vec2(params.history_size), textureSize(source_last_frame, 0)), 0).xyz, 1.0) * validity;
 
 			// Tone map the SSR color to have smoother roughness filtering across samples with varying luminance.
 			const vec3 rec709_luminance_weights = vec3(0.2126, 0.7152, 0.0722);

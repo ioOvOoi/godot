@@ -84,13 +84,13 @@ void Luminance::LuminanceBuffers::set_prefer_raster_effects(bool p_prefer_raster
 }
 
 void Luminance::LuminanceBuffers::configure(RenderSceneBuffersRD *p_render_buffers) {
-	Size2i internal_size = p_render_buffers->get_internal_size();
-	int w = internal_size.x;
-	int h = internal_size.y;
+	const Size2i capacity = p_render_buffers->get_allocation_size();
+	int w = capacity.x;
+	int h = capacity.y;
 
 	while (true) {
-		w = MAX(w / 8, 1);
-		h = MAX(h / 8, 1);
+		w = prefer_raster_effects ? MAX(w / 8, 1) : (w + 7) / 8;
+		h = prefer_raster_effects ? MAX(h / 8, 1) : (h + 7) / 8;
 
 		RD::TextureFormat tf;
 		tf.format = RD::DATA_FORMAT_R32_SFLOAT;
@@ -246,8 +246,8 @@ void Luminance::luminance_reduction(RID p_source_texture, const Size2i p_source_
 
 			RD::get_singleton()->compute_list_dispatch_threads(compute_list, push_constant.source_size[0], push_constant.source_size[1], 1);
 
-			push_constant.source_size[0] = MAX(push_constant.source_size[0] / 8, 1);
-			push_constant.source_size[1] = MAX(push_constant.source_size[1] / 8, 1);
+			push_constant.source_size[0] = (push_constant.source_size[0] + 7) / 8;
+			push_constant.source_size[1] = (push_constant.source_size[1] + 7) / 8;
 		}
 
 		RD::get_singleton()->compute_list_end();

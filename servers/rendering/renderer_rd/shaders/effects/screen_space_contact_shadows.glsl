@@ -4,6 +4,8 @@
 
 #VERSION_DEFINES
 
+#include "active_region_inc.glsl"
+
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D depth_buffer;
@@ -140,10 +142,10 @@ void main() {
 
 		vec2 depths;
 		vec2 uv = (read_xy + 0.5) / vec2(params.screen_size);
-		depths.x = textureLod(depth_buffer, uv, 0.0).x;
+		depths.x = textureLod(depth_buffer, active_region_uv(uv, vec2(params.screen_size), textureSize(depth_buffer, 0)), 0.0).x;
 
 		vec2 uv_neighbor = (vec2(ivec2(read_xy) + neighbor_offset) + 0.5) / vec2(params.screen_size);
-		depths.y = textureLod(depth_buffer, uv_neighbor, 0.0).x;
+		depths.y = textureLod(depth_buffer, active_region_uv(uv_neighbor, vec2(params.screen_size), textureSize(depth_buffer, 0)), 0.0).x;
 
 		depth_thickness_scale[i] = abs(DEPTH_FAR - depths.x);
 		bool use_point_filter = abs(depths.x - depths.y) > depth_thickness_scale[i] * BILINEAR_THRESHOLD;

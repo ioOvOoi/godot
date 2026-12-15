@@ -48,13 +48,15 @@ private:
 		float resolution_height;
 		float disocclusion_threshold;
 		float variance_dynamic;
+		float previous_resolution[2];
+		float pad[2];
 	};
 
 	TaaResolveShaderRD taa_shader;
 	RID shader_version;
 	RID pipeline;
 
-	void resolve(RID p_frame, RID p_temp, RID p_depth, RID p_velocity, RID p_prev_velocity, RID p_history, Size2 p_resolution, float p_z_near, float p_z_far);
+	void resolve(RID p_frame, RID p_temp, RID p_depth, RID p_velocity, RID p_prev_velocity, RID p_history, Size2 p_resolution, Size2i p_previous_resolution, float p_z_near, float p_z_far);
 };
 
 } // namespace RendererRD
