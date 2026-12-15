@@ -30,7 +30,11 @@
 
 #include "renderer_viewport.h"
 
+#include "modules/modules_enabled.gen.h" // For beaver_render_pipeline.
+
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 #include "beaver_render_pipeline/ResourceMetrics.h"
+#endif
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -1711,7 +1715,9 @@ bool RendererViewport::free(RID p_rid) {
 		if (TemporalUpscaler::provider) {
 			TemporalUpscaler::provider->release_target(viewport->render_target, false);
 		}
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 		BeaverResourceMetrics::ReleaseTarget(viewport->render_target);
+#endif
 		RSG::texture_storage->render_target_free(viewport->render_target);
 		RSG::light_storage->shadow_atlas_free(viewport->shadow_atlas);
 		if (viewport->render_buffers.is_valid()) {

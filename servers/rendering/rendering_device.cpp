@@ -31,7 +31,11 @@
 #include "rendering_device.h"
 #include "rendering_device.compat.inc"
 
+#include "modules/modules_enabled.gen.h" // For beaver_render_pipeline.
+
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 #include "beaver_render_pipeline/ResourceMetrics.h"
+#endif
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -45,8 +49,6 @@
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_shader_container.h"
 #include "servers/rendering/shader_include_db.h"
-
-#include "modules/modules_enabled.gen.h"
 
 #ifdef MODULE_GLSLANG_ENABLED
 #include "modules/glslang/shader_compile.h"
@@ -1813,10 +1815,12 @@ RID RenderingDevice::texture_create(const TextureFormat &p_format, const Texture
 
 	const uint64_t allocation_bytes = driver->texture_get_allocation_size(texture.driver_id);
 	texture_memory.add(allocation_bytes);
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 	if (BeaverResourceMetrics::Enabled()) {
 		// 按驱动分配的字节数记账。有效渲染区缩小时，底层纹理仍占用原容量。
 		BeaverResourceMetrics::Allocated(texture.driver_id.id, allocation_bytes);
 	}
+#endif
 
 	RID id = texture_owner.make_rid(texture);
 #ifdef DEV_ENABLED
@@ -7790,9 +7794,11 @@ void RenderingDevice::_free_internal(RID p_id) {
 			}
 		}
 
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 		if (BeaverResourceMetrics::Enabled()) {
 			BeaverResourceMetrics::Released(p_id, frames_drawn);
 		}
+#endif
 		frames[frame].textures_to_dispose_of.push_back(*texture);
 		texture_owner.free(p_id);
 	} else if (framebuffer_owner.owns(p_id)) {
@@ -8272,9 +8278,11 @@ void RenderingDevice::_free_pending_resources(int p_frame) {
 
 		texture_memory.sub(driver->texture_get_allocation_size(texture->driver_id));
 		driver->texture_free(texture->driver_id);
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 		if (BeaverResourceMetrics::Enabled()) {
 			BeaverResourceMetrics::Destroyed(texture->driver_id.id, frames_drawn);
 		}
+#endif
 
 		frames[p_frame].textures_to_dispose_of.pop_front();
 	}
@@ -8494,12 +8502,16 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 
 	if (frames[p_frame].fence_signaled) {
 		GodotProfileZoneGroupedFirst(_profile_zone, "driver->fence_wait");
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 		const bool measure_wait = BeaverResourceMetrics::Enabled();
 		const uint64_t start_usec = measure_wait ? OS::get_singleton()->get_ticks_usec() : 0;
+#endif
 		driver->fence_wait(frames[p_frame].fence);
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 		if (measure_wait) {
 			BeaverResourceMetrics::FrameWait(frames_drawn, OS::get_singleton()->get_ticks_usec() - start_usec);
 		}
+#endif
 		frames[p_frame].fence_signaled = false;
 
 		// Flush any pending requests for asynchronous buffer downloads.

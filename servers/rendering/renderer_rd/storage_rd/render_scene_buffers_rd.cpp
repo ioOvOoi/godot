@@ -31,7 +31,11 @@
 #include "render_scene_buffers_rd.h"
 #include "render_scene_buffers_rd.compat.inc"
 
+#include "modules/modules_enabled.gen.h" // For beaver_render_pipeline.
+
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 #include "beaver_render_pipeline/ResourceMetrics.h"
+#endif
 
 #include "core/object/class_db.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
@@ -164,9 +168,10 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 	const bool hdr = texture_storage->render_target_is_using_hdr(next_target);
 	const RSE::ViewportVRSMode next_vrs = texture_storage->render_target_get_vrs_mode(next_target);
 	const RSE::ViewportMSAA next_msaa = get_nearest_supported_msaa_3d(p_config->get_msaa_3d(), can_be_storage);
-	const BeaverResourceMetrics::Region region = BeaverResourceMetrics::GetRegion(next_target);
 	Size2i capacity = active_size;
 	const char *fallback = nullptr;
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
+	const BeaverResourceMetrics::Region region = BeaverResourceMetrics::GetRegion(next_target);
 	if (region.max_scale > 0) {
 		const Size2i limit = Size2i(output_size.x * region.max_scale, output_size.y * region.max_scale).maxi(1);
 		// 主附件逻辑上限。深度按 D32S8 的 8 字节保守计，解析深度按 R32 计。
@@ -183,15 +188,20 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 			capacity = limit;
 		}
 	}
+#endif
 
 	const bool same_view = render_target == next_target && view_count == p_config->get_view_count() && force_hdr == hdr;
 	const bool same_storage = same_view && allocation_size == capacity;
 	const bool same_output = same_view && target_size == output_size;
 	const bool same_sampling = msaa_3d == next_msaa;
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 	const bool same_mode = scaling_3d_mode == p_config->get_scaling_3d_mode();
 	const bool reuse = same_storage && same_output && same_sampling && same_mode && vrs_mode == next_vrs &&
 			use_taa == p_config->get_use_taa() && screen_space_aa == p_config->get_screen_space_aa() &&
 			use_debanding == p_config->get_use_debanding() && has_texture(RB_SCOPE_BUFFERS, RB_TEX_COLOR) && has_texture(RB_SCOPE_BUFFERS, RB_TEX_DEPTH);
+#else
+	const bool reuse = false;
+#endif
 	const bool sampler_changed = texture_mipmap_bias != p_config->get_texture_mipmap_bias() || anisotropic_filtering_level != p_config->get_anisotropic_filtering_level();
 	if (!reuse) {
 		if (render_target.is_null()) {
@@ -226,7 +236,9 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 	if (!reuse || sampler_changed) {
 		update_samplers();
 	}
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 	BeaverResourceMetrics::Configured(render_target, allocation_size, internal_size, target_size, fallback ? fallback : (reuse ? "reuse" : allocation_reason));
+#endif
 	if (reuse) {
 		return;
 	}
@@ -414,7 +426,11 @@ RID RenderSceneBuffersRD::create_texture_from_format(const StringName &p_context
 	NamedTexture &named_texture = named_textures[key];
 	named_texture.format = p_texture_format;
 	named_texture.is_unique = p_unique;
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 	named_texture.texture = BeaverResourceMetrics::Create(render_target, p_context, p_texture_name, p_texture_format, p_view, allocation_reason);
+#else
+	named_texture.texture = RD::get_singleton()->texture_create(p_texture_format, p_view);
+#endif
 
 	Array arr = { p_context, p_texture_name };
 	RD::get_singleton()->set_resource_name(named_texture.texture, String("RenderBuffer {0}/{1}").format(arr));
@@ -634,7 +650,11 @@ void RenderSceneBuffersRD::allocate_blur_textures() {
 			}
 
 			// create weight texture
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 			weight_buffers[i].weight = BeaverResourceMetrics::Create(render_target, RB_SCOPE_BUFFERS, SNAME("blur_weight"), tf, RD::TextureView(), allocation_reason);
+#else
+			weight_buffers[i].weight = RD::get_singleton()->texture_create(tf, RD::TextureView());
+#endif
 
 			// create frame buffer
 			Vector<RID> fb;
