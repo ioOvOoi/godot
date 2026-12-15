@@ -147,6 +147,10 @@
 
 #include "modules/modules_enabled.gen.h" // For mono.
 
+#if defined(WINDOWS_ENABLED) && defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
+#include "beaver_render_pipeline/FramePacer.h"
+#endif
+
 #if defined(MODULE_MONO_ENABLED) && defined(TOOLS_ENABLED)
 #include "modules/mono/editor/bindings_generator.h"
 #endif
@@ -5225,7 +5229,13 @@ bool Main::iteration() {
 	bool wake_for_events = scene_tree && scene_tree->is_accessibility_enabled();
 
 	GodotProfileZoneGrouped(_profile_zone, "OS::add_frame_delay");
+#if defined(WINDOWS_ENABLED) && defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
+	static BeaverFramePacer frame_pacer;
+	// 等待只放在一帧结束处。沿用窗口和事件唤醒条件，避免改变物理步长。
+	frame_pacer.Delay(ticks, DisplayServer::get_singleton()->window_can_draw(), wake_for_events);
+#else
 	OS::get_singleton()->add_frame_delay(DisplayServer::get_singleton()->window_can_draw(), wake_for_events);
+#endif
 
 #ifdef TOOLS_ENABLED
 	if (auto_build_solutions) {
