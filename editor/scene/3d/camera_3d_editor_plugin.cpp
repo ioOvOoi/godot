@@ -122,13 +122,20 @@ Camera3DPreview::Camera3DPreview(Camera3D *p_camera) {
 	EditorNode::get_singleton()->register_hdr_viewport(sub_viewport);
 
 	ProjectSettings::get_singleton()->connect("settings_changed", callable_mp(this, &Camera3DPreview::_project_settings_changed));
+	_sync_render_settings();
 	_update_sub_viewport_size();
 }
 
+void Camera3DPreview::_sync_render_settings() {
+	sub_viewport->set_scaling_3d_mode(Viewport::Scaling3DMode(int(GLOBAL_GET("rendering/scaling_3d/mode"))));
+	sub_viewport->set_scaling_3d_scale(GLOBAL_GET("rendering/scaling_3d/scale"));
+	sub_viewport->set_use_taa(GLOBAL_GET("rendering/anti_aliasing/quality/use_taa"));
+}
+
 void Camera3DPreview::_project_settings_changed() {
-	if (ProjectSettings::get_singleton()->check_changed_settings_in_group("rendering/scaling_3d/")) {
-		sub_viewport->set_scaling_3d_mode(Viewport::Scaling3DMode(int(GLOBAL_GET("rendering/scaling_3d/mode"))));
-		sub_viewport->set_scaling_3d_scale(GLOBAL_GET("rendering/scaling_3d/scale"));
+	if (ProjectSettings::get_singleton()->check_changed_settings_in_group("rendering/scaling_3d/") ||
+			ProjectSettings::get_singleton()->check_changed_settings_in_group("rendering/anti_aliasing/quality/")) {
+		_sync_render_settings();
 	}
 	if (ProjectSettings::get_singleton()->check_changed_settings_in_group("display/window/size")) {
 		_update_sub_viewport_size();

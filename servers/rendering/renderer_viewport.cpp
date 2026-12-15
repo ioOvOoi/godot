@@ -29,10 +29,7 @@
 /**************************************************************************/
 
 #include "renderer_viewport.h"
-#include "modules/modules_enabled.gen.h"
-#ifdef MODULE_GODOT_FSR_ENABLED
-#include "godot_fsr/Fsr.h"
-#endif
+#include "servers/rendering/temporal_upscaler.h"
 #include "beaver_render_pipeline/ResourceMetrics.h"
 
 #include "core/config/engine.h"
@@ -145,7 +142,9 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 		} else {
 			const float EPSILON = 0.0001;
 			float scaling_3d_scale = p_viewport->scaling_3d_scale;
-			RSE::ViewportScaling3DMode scaling_3d_mode = p_viewport->scaling_3d_mode;
+			// 只覆盖渲染配置，关闭后沿用视口原有缩放和抗锯齿设置。
+			const bool external = p_viewport->external_temporal && scaling_3d_scale <= 1.0f;
+			RSE::ViewportScaling3DMode scaling_3d_mode = external ? RSE::VIEWPORT_SCALING_3D_MODE_FSR2 : p_viewport->scaling_3d_mode;
 			bool upscaler_available = p_viewport->fsr_enabled;
 			RSE::ViewportScaling3DType scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
 
@@ -170,7 +169,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 				WARN_PRINT_ONCE("MetalFX temporal and FSR upscaling are not supported in the Mobile renderer. Falling back to bilinear scaling.");
 			}
 
-			RenderingServerEnums::ViewportMSAA msaa_3d = p_viewport->msaa_3d;
+			RenderingServerEnums::ViewportMSAA msaa_3d = external ? RSE::VIEWPORT_MSAA_DISABLED : p_viewport->msaa_3d;
 
 #ifdef RD_ENABLED
 			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL && !RD::get_singleton()->has_feature(RD::SUPPORTS_METALFX_TEMPORAL)) {
@@ -214,7 +213,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 #endif // RD_ENABLED
 
 			bool scaling_3d_is_not_bilinear = scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_OFF && scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR;
-			bool use_taa = p_viewport->use_taa;
+			bool use_taa = !external && p_viewport->use_taa;
 
 			if (scaling_3d_is_not_bilinear && scaling_3d_scale >= (1.0 + EPSILON)) {
 				// FSR, MetalFX, and nearest-neighbor scaling are not designed for downsampling.
@@ -303,14 +302,12 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			rb_config.set_internal_size(Size2i(render_width, render_height));
 			rb_config.set_target_size(Size2(target_width, target_height));
 			rb_config.set_view_count(p_viewport->view_count);
-#ifdef MODULE_GODOT_FSR_ENABLED
-			if (scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_FSR2) {
-				BeaverFsr::ReleaseTarget(p_viewport->render_target, true);
+			if (TemporalUpscaler::provider && scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_FSR2) {
+				TemporalUpscaler::provider->release_target(p_viewport->render_target, true);
 			}
-#endif
 			rb_config.set_scaling_3d_mode(scaling_3d_mode);
 			rb_config.set_msaa_3d(msaa_3d);
-			rb_config.set_screen_space_aa(p_viewport->screen_space_aa);
+			rb_config.set_screen_space_aa(external ? RSE::VIEWPORT_SCREEN_SPACE_AA_DISABLED : p_viewport->screen_space_aa);
 			rb_config.set_fsr_sharpness(p_viewport->fsr_sharpness);
 			rb_config.set_texture_mipmap_bias(texture_mipmap_bias);
 			rb_config.set_anisotropic_filtering_level(p_viewport->anisotropic_filtering_level);
@@ -803,9 +800,7 @@ DisplayServerEnums::WindowID RendererViewport::_get_containing_window(Viewport *
 }
 
 void RendererViewport::draw_viewports(bool p_swap_buffers) {
-#ifdef MODULE_GODOT_FSR_ENABLED
-	BeaverFsr::BeginFrame(GLOBAL_GET_CACHED(bool, "rendering/anti_aliasing/quality/fsr_3_1"));
-#endif
+	const bool temporal_enabled = TemporalUpscaler::provider && TemporalUpscaler::provider->begin_frame();
 	GodotProfileZoneGroupedFirst(_profile_zone, "prepare viewports");
 	timestamp_vp_map.clear();
 
@@ -840,6 +835,13 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 
 	for (int i = sorted_active_viewports.size() - 1; i >= 0; i--) { //to compute parent dependency, must go in reverse draw order
 		Viewport *vp = sorted_active_viewports[i];
+		const bool external = temporal_enabled && vp->fsr_enabled && !vp->disable_3d && vp->scaling_3d_scale <= 1.0f;
+		if (vp->external_temporal != external) {
+			const bool before = _viewport_requires_motion_vectors(vp);
+			vp->external_temporal = external;
+			num_viewports_with_motion_vectors += int(_viewport_requires_motion_vectors(vp)) - int(before);
+			_configure_3d_render_buffers(vp);
+		}
 
 		if (vp->update_mode == RSE::VIEWPORT_UPDATE_DISABLED) {
 			continue;
@@ -1160,7 +1162,7 @@ void RendererViewport::_viewport_set_size(Viewport *p_viewport, int p_width, int
 }
 
 bool RendererViewport::_viewport_requires_motion_vectors(Viewport *p_viewport) {
-	return p_viewport->use_taa ||
+	return p_viewport->external_temporal || p_viewport->use_taa ||
 			RSE::scaling_3d_mode_type(p_viewport->scaling_3d_mode) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL ||
 			p_viewport->debug_draw == RSE::VIEWPORT_DEBUG_DRAW_MOTION_VECTORS || p_viewport->force_motion_vectors;
 }
@@ -1705,9 +1707,9 @@ bool RendererViewport::free(RID p_rid) {
 	if (viewport_owner.owns(p_rid)) {
 		Viewport *viewport = viewport_owner.get_or_null(p_rid);
 
-#ifdef MODULE_GODOT_FSR_ENABLED
-		BeaverFsr::ReleaseTarget(viewport->render_target);
-#endif
+		if (TemporalUpscaler::provider) {
+			TemporalUpscaler::provider->release_target(viewport->render_target, false);
+		}
 		BeaverResourceMetrics::ReleaseTarget(viewport->render_target);
 		RSG::texture_storage->render_target_free(viewport->render_target);
 		RSG::light_storage->shadow_atlas_free(viewport->shadow_atlas);

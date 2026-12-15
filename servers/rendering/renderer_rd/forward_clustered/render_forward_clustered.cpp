@@ -31,10 +31,7 @@
 #include "render_forward_clustered.h"
 #include "beaver_render_pipeline/Opaque.h"
 #include "beaver_render_pipeline/Temporal.h"
-#include "modules/modules_enabled.gen.h"
-#ifdef MODULE_GODOT_FSR_ENABLED
-#include "godot_fsr/Fsr.h"
-#endif
+#include "servers/rendering/temporal_upscaler.h"
 
 #include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
@@ -2652,12 +2649,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				params.reprojection = (correction * prev_proj) * prev_transform.affine_inverse() * cur_transform * (correction * cur_proj).inverse();
 
 				// SDK 回调稍后才执行，入队成功不能证明具体版本已经调度成功。
-				RD::get_singleton()->draw_command_begin_label("FSR/SDK Submit");
-#ifdef MODULE_GODOT_FSR_ENABLED
-				const bool submitted = BeaverFsr::Upscale(rb->get_render_target(), v, rb->get_target_size(), params);
-#else
-				const bool submitted = false;
-#endif
+				RD::get_singleton()->draw_command_begin_label("Temporal Upscaler/Submit");
+				const bool submitted = TemporalUpscaler::provider && TemporalUpscaler::provider->submit(rb->get_render_target(), v, rb->get_target_size(), params);
 				RD::get_singleton()->draw_command_end_label();
 				if (submitted) {
 					// 保留内置上下文，回退首帧丢弃切换前的历史。
