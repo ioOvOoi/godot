@@ -793,6 +793,7 @@ public:
 
 	virtual void set_object_name(ObjectType p_type, ID p_driver_id, const String &p_name) override final;
 	virtual uint64_t get_resource_native_handle(DriverResource p_type, ID p_driver_id) override final;
+	VkCommandBuffer GetVkCommandBuffer(CommandBufferID p_buffer) const { return reinterpret_cast<CommandBufferInfo *>(p_buffer.id)->vk_command_buffer; }
 	virtual uint64_t get_total_memory_used() override final;
 	virtual uint64_t get_lazily_memory_used() override final;
 	virtual uint64_t limit_get(Limit p_limit) override final;

@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "renderer_viewport.h"
+#include "beaver_render_pipeline/Fsr.h"
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -793,6 +794,7 @@ DisplayServerEnums::WindowID RendererViewport::_get_containing_window(Viewport *
 }
 
 void RendererViewport::draw_viewports(bool p_swap_buffers) {
+	BeaverFsr::BeginFrame();
 	GodotProfileZoneGroupedFirst(_profile_zone, "prepare viewports");
 	timestamp_vp_map.clear();
 
@@ -1692,6 +1694,7 @@ bool RendererViewport::free(RID p_rid) {
 	if (viewport_owner.owns(p_rid)) {
 		Viewport *viewport = viewport_owner.get_or_null(p_rid);
 
+		BeaverFsr::ReleaseTarget(viewport->render_target);
 		RSG::texture_storage->render_target_free(viewport->render_target);
 		RSG::light_storage->shadow_atlas_free(viewport->shadow_atlas);
 		if (viewport->render_buffers.is_valid()) {

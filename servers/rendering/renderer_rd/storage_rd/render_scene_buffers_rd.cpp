@@ -155,6 +155,16 @@ void RenderSceneBuffersRD::cleanup() {
 void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_config) {
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 
+	// 内部分辨率变化时保留同一视口的全尺寸超分输出及其切片。
+	const NTKey output_key(RB_SCOPE_BUFFERS, RB_TEX_COLOR_UPSCALED);
+	NamedTexture output{};
+	if (render_target == p_config->get_render_target() && target_size == p_config->get_target_size() &&
+			view_count == p_config->get_view_count() && scaling_3d_mode == p_config->get_scaling_3d_mode() &&
+			internal_size != p_config->get_internal_size() && named_textures.has(output_key) &&
+			force_hdr == texture_storage->render_target_is_using_hdr(render_target)) {
+		output = named_textures[output_key];
+		named_textures.erase(output_key);
+	}
 	render_target = p_config->get_render_target();
 	force_hdr = texture_storage->render_target_is_using_hdr(render_target);
 
@@ -180,6 +190,9 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 
 	// cleanout any old buffers we had.
 	cleanup();
+	if (output.texture.is_valid()) {
+		named_textures.insert(output_key, output);
+	}
 
 	// Create our color buffer.
 	const bool resolve_target = msaa_3d != RSE::VIEWPORT_MSAA_DISABLED;

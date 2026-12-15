@@ -29,6 +29,9 @@
 /**************************************************************************/
 
 #include "render_forward_clustered.h"
+#include "beaver_render_pipeline/Opaque.h"
+#include "beaver_render_pipeline/Temporal.h"
+#include "beaver_render_pipeline/Fsr.h"
 
 #include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
@@ -2272,6 +2275,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			}
 		}
 	}
+	// 切镜请求只交给对应的主视口消费，反射探针不能提前清掉它。
+	const bool requested_reset = !is_reflection_probe && BeaverTemporal::ConsumeReset(rb->get_render_target());
+	if (requested_reset) {
+		rb->clear_context(SNAME("rb_sslf"));
+		rb->clear_context(SNAME("taa"));
+	}
 	_pre_opaque_render(p_render_data, using_ssao, using_ssil, using_ssr, using_sscs, using_sdfgi || using_voxelgi, normal_roughness_views, voxel_gi_views);
 
 	if (current_cluster_builder) {
@@ -2313,7 +2322,29 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
 			RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags) : color_framebuffer;
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, opaque_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
-			_render_list_with_draw_list(&render_list_params, opaque_framebuffer, RD::DrawFlags(load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0u, p_render_data->render_region);
+			RID replacement;
+			const BeaverOpaque::Mode opaque_mode = !is_reflection_probe && rb.is_valid() ? BeaverOpaque::GetMode(rb->get_render_target(), replacement) : BeaverOpaque::ORIGINAL;
+			if (opaque_mode == BeaverOpaque::REPLACE && replacement.is_valid() && p_render_data->scene_data->view_count == 1) {
+				RD::get_singleton()->draw_command_begin_label("Beaver/Opaque/Replace");
+				if (load_color) {
+					c.resize(3);
+					c.write[1] = Color(0, 0, 0, 0);
+					c.write[2] = Color(0, 0, 0, 0);
+				}
+				c.write[0] = Color(0.04f, 0.65f, 0.55f, 0.0f);
+				RD::get_singleton()->draw_list_begin(opaque_framebuffer, RD::DRAW_CLEAR_COLOR_ALL | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0u, p_render_data->render_region);
+				RD::get_singleton()->draw_list_end();
+				copy_effects->copy_to_fb_rect(replacement, color_only_framebuffer, p_render_data->render_region);
+				RD::get_singleton()->draw_command_end_label();
+			} else {
+				if (opaque_mode == BeaverOpaque::FORWARD) {
+					RD::get_singleton()->draw_command_begin_label("Beaver/Opaque/Forward");
+				}
+				_render_list_with_draw_list(&render_list_params, opaque_framebuffer, RD::DrawFlags(load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0u, p_render_data->render_region);
+				if (opaque_mode == BeaverOpaque::FORWARD) {
+					RD::get_singleton()->draw_command_end_label();
+				}
+			}
 		}
 
 		RD::get_singleton()->draw_command_end_label();
@@ -2565,7 +2596,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	if (rb_data.is_valid() && (using_upscaling || using_taa)) {
 		if (scale_type == SCALE_FSR2) {
-			rb_data->ensure_fsr2(fsr2_effect);
+			// AMD 超分按目标保存历史，内部尺寸变化不触发切镜。
 
 			RID exposure;
 			if (RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes)) {
@@ -2595,7 +2626,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				params.fovy = fovy;
 				params.jitter = jitter;
 				params.delta_time = float(time_step);
-				params.reset_accumulation = false; // FIXME: The engine does not provide a way to reset the accumulation.
+				params.reset_accumulation = requested_reset;
 
 				Projection correction;
 				correction.set_depth_correction(true, true, false);
@@ -2606,7 +2637,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				const Transform3D &cur_transform = p_render_data->scene_data->cam_transform;
 				params.reprojection = (correction * prev_proj) * prev_transform.affine_inverse() * cur_transform * (correction * cur_proj).inverse();
 
-				fsr2_effect->upscale(params);
+				if (!BeaverFsr::Upscale(rb->get_render_target(), v, rb->get_target_size(), params)) {
+					params.reset_accumulation = requested_reset || rb_data->get_fsr2_context() == nullptr;
+					rb_data->ensure_fsr2(fsr2_effect);
+					params.context = rb_data->get_fsr2_context();
+					fsr2_effect->upscale(params);
+				}
 			}
 
 			RD::get_singleton()->draw_command_end_label();
