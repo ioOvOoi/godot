@@ -22,6 +22,8 @@
 
 #VERSION_DEFINES
 
+#include "active_region_inc.glsl"
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(r8, set = 0, binding = 0) uniform restrict writeonly image2D dest_image;
@@ -47,7 +49,11 @@ vec4 unpack_edges(float p_packed_val) {
 
 void main() {
 	ivec2 ssC = ivec2(gl_GlobalInvocationID.xy);
-	if (any(greaterThanEqual(ssC, ivec2(1.0 / params.pixel_size)))) { //too large, do nothing
+	ivec2 screen_size = ivec2(round(1.0 / params.pixel_size));
+	int step_size = int(params.size_modifier);
+	vec2 source_size = vec2((screen_size + step_size - 1) / step_size);
+	ivec2 capacity = textureSize(source_texture, 0).xy;
+	if (any(greaterThanEqual(ssC, screen_size))) { //too large, do nothing
 		return;
 	}
 
@@ -80,11 +86,11 @@ void main() {
 
 	// calculate final sampling offsets and sample using bilinear filter
 	vec2 uv_horizontal = (gl_GlobalInvocationID.xy + vec2(0.5) + vec2(fmx + fmxe - 0.5, 0.5 - fmy)) * params.pixel_size;
-	float ao_horizontal = textureLod(source_texture, vec3(uv_horizontal, index_horizontal), 0.0).x;
+	float ao_horizontal = textureLod(source_texture, vec3(active_region_uv(uv_horizontal, source_size, capacity), index_horizontal), 0.0).x;
 	vec2 uv_vertical = (gl_GlobalInvocationID.xy + vec2(0.5) + vec2(0.5 - fmx, fmy - 0.5 + fmye)) * params.pixel_size;
-	float ao_vertical = textureLod(source_texture, vec3(uv_vertical, index_vertical), 0.0).x;
+	float ao_vertical = textureLod(source_texture, vec3(active_region_uv(uv_vertical, source_size, capacity), index_vertical), 0.0).x;
 	vec2 uv_diagonal = (gl_GlobalInvocationID.xy + vec2(0.5) + vec2(fmx - 0.5 + fmxe, fmy - 0.5 + fmye)) * params.pixel_size;
-	float ao_diagonal = textureLod(source_texture, vec3(uv_diagonal, index_diagonal), 0.0).x;
+	float ao_diagonal = textureLod(source_texture, vec3(active_region_uv(uv_diagonal, source_size, capacity), index_diagonal), 0.0).x;
 
 	// reduce weight for samples near edge - if the edge is on both sides, weight goes to 0
 	vec4 blendWeights;
@@ -102,15 +108,15 @@ void main() {
 
 	vec2 uv = (gl_GlobalInvocationID.xy + vec2(0.5)) * params.pixel_size;
 #ifdef MODE_HALF
-	float a = textureLod(source_texture, vec3(uv, 0), 0.0).x;
-	float d = textureLod(source_texture, vec3(uv, 3), 0.0).x;
+	float a = textureLod(source_texture, vec3(active_region_uv(uv, source_size, capacity), 0), 0.0).x;
+	float d = textureLod(source_texture, vec3(active_region_uv(uv, source_size, capacity), 3), 0.0).x;
 	float avg = (a + d) * 0.5;
 
 #else
-	float a = textureLod(source_texture, vec3(uv, 0), 0.0).x;
-	float b = textureLod(source_texture, vec3(uv, 1), 0.0).x;
-	float c = textureLod(source_texture, vec3(uv, 2), 0.0).x;
-	float d = textureLod(source_texture, vec3(uv, 3), 0.0).x;
+	float a = textureLod(source_texture, vec3(active_region_uv(uv, source_size, capacity), 0), 0.0).x;
+	float b = textureLod(source_texture, vec3(active_region_uv(uv, source_size, capacity), 1), 0.0).x;
+	float c = textureLod(source_texture, vec3(active_region_uv(uv, source_size, capacity), 2), 0.0).x;
+	float d = textureLod(source_texture, vec3(active_region_uv(uv, source_size, capacity), 3), 0.0).x;
 	float avg = (a + b + c + d) * 0.25;
 
 #endif

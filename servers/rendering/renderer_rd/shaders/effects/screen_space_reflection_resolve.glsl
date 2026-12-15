@@ -4,6 +4,8 @@
 
 #VERSION_DEFINES
 
+#include "active_region_inc.glsl"
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D source_depth;
@@ -20,7 +22,14 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
+vec4 sample_reflection(vec2 uv, int level) {
+	vec2 size = vec2((params.screen_size / 2) >> level);
+	return textureLod(source_color, active_region_uv(uv, size, textureSize(source_color, level)), float(level));
+}
+
 void get_sample(float depth, vec3 normal, float roughness, ivec2 pixel_pos, out vec4 color, out float weight) {
+	ivec2 half_size = params.screen_size / 2;
+	pixel_pos = clamp(pixel_pos, ivec2(0), half_size - 1);
 	float sample_depth = texelFetch(source_depth_half, pixel_pos, 0).x;
 	vec4 sample_normal_roughness = texelFetch(source_normal_roughness_half, pixel_pos, 0);
 	vec3 sample_normal = normalize(sample_normal_roughness.xyz * 2.0 - 1.0);
@@ -30,10 +39,13 @@ void get_sample(float depth, vec3 normal, float roughness, ivec2 pixel_pos, out 
 	}
 	sample_roughness /= (127.0 / 255.0);
 
-	vec2 uv = (pixel_pos + 0.5) / (params.screen_size * 0.5);
+	vec2 uv = (pixel_pos + 0.5) / vec2(half_size);
 
 	float mip_level = texelFetch(source_mip_level, pixel_pos, 0).x * 14.0;
-	color = textureLod(source_color, uv, mip_level);
+	// 奇数尺寸的两级有效区比例不同，分级限制双线性采样范围。
+	int last_level = findMSB(min(half_size.x, half_size.y));
+	int level = min(int(mip_level), last_level);
+	color = mix(sample_reflection(uv, level), sample_reflection(uv, min(level + 1, last_level)), fract(mip_level));
 
 	// Invert the tone mapping we applied in the main trace pass.
 	const vec3 rec709_luminance_weights = vec3(0.2126, 0.7152, 0.0722);

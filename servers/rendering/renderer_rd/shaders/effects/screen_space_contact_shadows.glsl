@@ -131,7 +131,7 @@ void main() {
 	float depth_thickness_scale[READ_COUNT];
 
 	bool is_edge = false;
-	ivec2 write_xy = ivec2(pixel_pos);
+	ivec2 write_xy = ivec2(floor(pixel_pos));
 	const float edge_skip = 1e20;
 	for (int i = 0; i < READ_COUNT; i++) {
 		vec2 read_xy = floor(pixel_pos);
@@ -186,7 +186,7 @@ void main() {
 	barrier();
 
 	// Check if a pixel is beyond the far plane (can't be shaded)
-	if (sampling_depth[0] <= DEPTH_FAR) {
+	if (any(lessThan(write_xy, ivec2(0))) || any(greaterThanEqual(write_xy, ivec2(params.screen_size))) || sampling_depth[0] <= DEPTH_FAR) {
 		return;
 	}
 

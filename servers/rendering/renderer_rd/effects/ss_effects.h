@@ -150,6 +150,7 @@ public:
 	struct SSRRenderBuffers {
 		Size2i size;
 		uint32_t mipmaps = 1;
+		uint32_t capacity_mipmaps = 1;
 		bool half_size = false;
 	};
 
@@ -483,7 +484,7 @@ private:
 	};
 
 	struct ScreenSpaceReflectionFilterPushConstant {
-		int32_t screen_size[2];
+		int32_t parent_size[2];
 		uint32_t mip_level;
 		int32_t pad;
 	};

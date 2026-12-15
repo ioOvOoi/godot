@@ -23,6 +23,8 @@
 
 #VERSION_DEFINES
 
+#include "active_region_inc.glsl"
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D source_ssao;
@@ -35,6 +37,14 @@ layout(push_constant, std430) uniform Params {
 	vec2 half_screen_pixel_size;
 }
 params;
+
+ivec2 blur_size() {
+	return ivec2(round(1.0 / params.half_screen_pixel_size));
+}
+
+vec2 blur_uv(vec2 uv) {
+	return active_region_uv(uv, vec2(blur_size()), textureSize(source_ssao, 0));
+}
 
 vec4 unpack_edges(float p_packed_val) {
 	uint packed_val = uint(p_packed_val * 255.5);
@@ -56,11 +66,11 @@ void add_sample(float p_ssao_value, float p_edge_value, inout float r_sum, inout
 
 #ifdef MODE_WIDE
 vec2 sample_blurred_wide(vec2 p_coord) {
-	vec2 vC = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(0, 0)).xy;
-	vec2 vL = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(-2, 0)).xy;
-	vec2 vT = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(0, -2)).xy;
-	vec2 vR = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(2, 0)).xy;
-	vec2 vB = textureLodOffset(source_ssao, vec2(p_coord), 0.0, ivec2(0, 2)).xy;
+	vec2 vC = textureLod(source_ssao, blur_uv(p_coord), 0.0).xy;
+	vec2 vL = textureLod(source_ssao, blur_uv(p_coord + vec2(-2, 0) * params.half_screen_pixel_size), 0.0).xy;
+	vec2 vT = textureLod(source_ssao, blur_uv(p_coord + vec2(0, -2) * params.half_screen_pixel_size), 0.0).xy;
+	vec2 vR = textureLod(source_ssao, blur_uv(p_coord + vec2(2, 0) * params.half_screen_pixel_size), 0.0).xy;
+	vec2 vB = textureLod(source_ssao, blur_uv(p_coord + vec2(0, 2) * params.half_screen_pixel_size), 0.0).xy;
 
 	float packed_edges = vC.y;
 	vec4 edgesLRTB = unpack_edges(packed_edges);
@@ -92,18 +102,18 @@ vec2 sample_blurred_wide(vec2 p_coord) {
 #endif
 
 #ifdef MODE_SMART
-vec2 sample_blurred(vec3 p_pos, vec2 p_coord) {
+vec2 sample_blurred(vec3 p_pos) {
 	float packed_edges = texelFetch(source_ssao, ivec2(p_pos.xy), 0).y;
 	vec4 edgesLRTB = unpack_edges(packed_edges);
 
-	vec4 valuesUL = textureGather(source_ssao, vec2(p_coord - params.half_screen_pixel_size * 0.5));
-	vec4 valuesBR = textureGather(source_ssao, vec2(p_coord + params.half_screen_pixel_size * 0.5));
+	vec4 valuesUL = textureGather(source_ssao, p_pos.xy / vec2(textureSize(source_ssao, 0)));
+	vec4 valuesBR = textureGather(source_ssao, (p_pos.xy + 1.0) / vec2(textureSize(source_ssao, 0)));
 
 	float ssao_value = valuesUL.y;
 	float ssao_valueL = valuesUL.x;
 	float ssao_valueT = valuesUL.z;
-	float ssao_valueR = valuesBR.z;
-	float ssao_valueB = valuesBR.x;
+	float ssao_valueR = int(p_pos.x) + 1 < blur_size().x ? valuesBR.z : ssao_value;
+	float ssao_valueB = int(p_pos.y) + 1 < blur_size().y ? valuesBR.x : ssao_value;
 
 	float sum_weight = 0.5;
 	float sum = ssao_value * sum_weight;
@@ -125,6 +135,9 @@ vec2 sample_blurred(vec3 p_pos, vec2 p_coord) {
 void main() {
 	// Pixel being shaded
 	ivec2 ssC = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(ssC, blur_size()))) {
+		return;
+	}
 
 #ifdef MODE_NON_SMART
 
@@ -132,19 +145,19 @@ void main() {
 
 	vec2 uv = (vec2(gl_GlobalInvocationID.xy) + vec2(0.5, 0.5)) * params.half_screen_pixel_size;
 
-	vec2 center = textureLod(source_ssao, vec2(uv), 0.0).xy;
+	vec2 center = textureLod(source_ssao, blur_uv(uv), 0.0).xy;
 
 	vec4 vals;
-	vals.x = textureLod(source_ssao, vec2(uv + vec2(-half_pixel.x * 3, -half_pixel.y)), 0.0).x;
-	vals.y = textureLod(source_ssao, vec2(uv + vec2(+half_pixel.x, -half_pixel.y * 3)), 0.0).x;
-	vals.z = textureLod(source_ssao, vec2(uv + vec2(-half_pixel.x, +half_pixel.y * 3)), 0.0).x;
-	vals.w = textureLod(source_ssao, vec2(uv + vec2(+half_pixel.x * 3, +half_pixel.y)), 0.0).x;
+	vals.x = textureLod(source_ssao, blur_uv(uv + vec2(-half_pixel.x * 3, -half_pixel.y)), 0.0).x;
+	vals.y = textureLod(source_ssao, blur_uv(uv + vec2(+half_pixel.x, -half_pixel.y * 3)), 0.0).x;
+	vals.z = textureLod(source_ssao, blur_uv(uv + vec2(-half_pixel.x, +half_pixel.y * 3)), 0.0).x;
+	vals.w = textureLod(source_ssao, blur_uv(uv + vec2(+half_pixel.x * 3, +half_pixel.y)), 0.0).x;
 
 	vec2 sampled = vec2(dot(vals, vec4(0.2)) + center.x * 0.2, center.y);
 
 #else
 #ifdef MODE_SMART
-	vec2 sampled = sample_blurred(vec3(gl_GlobalInvocationID), (vec2(gl_GlobalInvocationID.xy) + vec2(0.5, 0.5)) * params.half_screen_pixel_size);
+	vec2 sampled = sample_blurred(vec3(gl_GlobalInvocationID));
 #else // MODE_WIDE
 	vec2 sampled = sample_blurred_wide((vec2(gl_GlobalInvocationID.xy) + vec2(0.5, 0.5)) * params.half_screen_pixel_size);
 #endif
