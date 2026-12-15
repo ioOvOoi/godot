@@ -1413,6 +1413,9 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 							}
 						} else if (multiview_uv_needed && !texture_func_no_uv && i == 2) {
 							// UV coordinate after using color, depth or normal roughness texture.
+							if (is_normal_roughness_texture && (texture_func_simple || vnode->name == "textureLod")) {
+								node_code = "normal_roughness_uv(" + node_code + ")";
+							}
 							node_code = "multiview_uv(" + node_code + ".xy)";
 
 							code += node_code;
