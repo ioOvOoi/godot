@@ -36,7 +36,9 @@ flowchart TD
     N7 -->|经场景渲染接口分发| N8
     N8 -->|访问本视口附件| N9
     N8 -->|屏幕空间效果| N10
-    N8 -->|颜色与超分| N11
+    N8 -->|颜色| N11
+    N8 -->|提交时域输入| N16["新增 · TemporalUpscaler"]:::a
+    N17["保留 · 外置模块"]:::k -.->|注册回调| N16
     N1 -->|模块初始化和帧尾等待| N11
     N9 -->|创建纹理| N12
     N12 -->|执行与呈现| N13
@@ -64,6 +66,8 @@ GitNexus 1.6.12 · 专项索引 BeaverScope 通过 Cypher 按名核对 Main、Ma
 3. [RenderingDevice](../../servers/rendering/rendering_device.cpp) 管理资源和提交，[Vulkan 驱动](../../drivers/vulkan/rendering_device_driver_vulkan.cpp) 负责交换链呈现。外部模块在场景初始化阶段注册。游戏端决定动态比例，Fork 负责执行。目标帧率和物理步长相互独立。
 
 ## 逐次查看实现
+
+- [外部时域超分接口与视口配置](TemporalUpscaler.md)
 
 - [31cc9add · 调试运动矢量时也解析 MSAA 速度附件](Velocity.md)
 - [dd813f00 · 按视口交接不透明颜色、切镜请求和 AMD 超分历史](Upscale.md)

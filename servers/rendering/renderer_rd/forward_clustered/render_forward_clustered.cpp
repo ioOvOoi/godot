@@ -29,12 +29,6 @@
 /**************************************************************************/
 
 #include "render_forward_clustered.h"
-#include "beaver_render_pipeline/Opaque.h"
-#include "beaver_render_pipeline/Temporal.h"
-#include "modules/modules_enabled.gen.h"
-#ifdef MODULE_GODOT_FSR_ENABLED
-#include "godot_fsr/Fsr.h"
-#endif
 
 #include "core/config/project_settings.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
@@ -47,8 +41,14 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
+#include "servers/rendering/temporal_upscaler.h"
 
 #include "modules/modules_enabled.gen.h"
+
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
+#include "beaver_render_pipeline/Opaque.h"
+#include "beaver_render_pipeline/Temporal.h"
+#endif
 
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
 #include "modules/texture_streaming/texture_streaming.h"
@@ -2290,7 +2290,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 	}
 	// 切镜请求只交给对应的主视口消费，反射探针不能提前清掉它。
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 	const bool requested_reset = !is_reflection_probe && BeaverTemporal::ConsumeReset(rb->get_render_target());
+#else
+	const bool requested_reset = false;
+#endif
 	if (requested_reset) {
 		rb->clear_context(SNAME("rb_sslf"));
 		rb->clear_context(SNAME("taa"));
@@ -2336,6 +2340,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
 			RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags) : color_framebuffer;
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, opaque_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 			RID replacement;
 			const BeaverOpaque::Mode opaque_mode = !is_reflection_probe && rb.is_valid() ? BeaverOpaque::GetMode(rb->get_render_target(), replacement) : BeaverOpaque::ORIGINAL;
 			if (opaque_mode == BeaverOpaque::REPLACE && replacement.is_valid() && p_render_data->scene_data->view_count == 1) {
@@ -2354,11 +2359,14 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				if (opaque_mode == BeaverOpaque::FORWARD) {
 					RD::get_singleton()->draw_command_begin_label("Beaver/Opaque/Forward");
 				}
+#endif
 				_render_list_with_draw_list(&render_list_params, opaque_framebuffer, RD::DrawFlags(load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0u, render_region);
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 				if (opaque_mode == BeaverOpaque::FORWARD) {
 					RD::get_singleton()->draw_command_end_label();
 				}
 			}
+#endif
 		}
 
 		RD::get_singleton()->draw_command_end_label();
@@ -2652,12 +2660,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				params.reprojection = (correction * prev_proj) * prev_transform.affine_inverse() * cur_transform * (correction * cur_proj).inverse();
 
 				// SDK 回调稍后才执行，入队成功不能证明具体版本已经调度成功。
-				RD::get_singleton()->draw_command_begin_label("FSR/SDK Submit");
-#ifdef MODULE_GODOT_FSR_ENABLED
-				const bool submitted = BeaverFsr::Upscale(rb->get_render_target(), v, rb->get_target_size(), params);
-#else
-				const bool submitted = false;
-#endif
+				RD::get_singleton()->draw_command_begin_label("Temporal Upscaler/Submit");
+				const bool submitted = TemporalUpscaler::provider && TemporalUpscaler::provider->submit(rb->get_render_target(), v, rb->get_target_size(), params);
 				RD::get_singleton()->draw_command_end_label();
 				if (submitted) {
 					// 保留内置上下文，回退首帧丢弃切换前的历史。

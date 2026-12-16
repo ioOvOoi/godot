@@ -18,8 +18,8 @@ void main() {
 
 #VERSION_DEFINES
 
-#include "motion_vector_inc.glsl"
 #include "active_region_inc.glsl"
+#include "motion_vector_inc.glsl"
 
 layout(location = 0) in vec2 uv_interp;
 

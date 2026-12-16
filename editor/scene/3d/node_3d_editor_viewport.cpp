@@ -30,11 +30,6 @@
 
 #include "node_3d_editor_viewport.h"
 
-#include "modules/modules_enabled.gen.h"
-#ifdef MODULE_GODOT_FSR_ENABLED
-#include "godot_fsr/FsrDiagnostics.h"
-#endif
-
 #include "core/config/project_settings.h"
 #include "core/input/input.h"
 #include "core/input/input_map.h"
@@ -81,6 +76,7 @@
 #include "scene/resources/packed_scene.h"
 #include "servers/physics_3d/physics_server_3d_types.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/temporal_upscaler.h"
 
 #ifndef PHYSICS_3D_DISABLED
 #include "servers/physics_3d/direct_states/physics_direct_space_state_3d.h"
@@ -3170,16 +3166,11 @@ void Node3DEditorViewport::_project_settings_changed() {
 	// Update MSAA, screen-space AA and debanding if changed
 
 	const int msaa_mode = GLOBAL_GET("rendering/anti_aliasing/quality/msaa_3d");
-#ifdef MODULE_GODOT_FSR_ENABLED
-	const bool fsr_3_1 = GLOBAL_GET("rendering/anti_aliasing/quality/fsr_3_1");
-#else
-	const bool fsr_3_1 = false;
-#endif
-	viewport->set_msaa_3d(fsr_3_1 ? Viewport::MSAA_DISABLED : Viewport::MSAA(msaa_mode));
+	viewport->set_msaa_3d(Viewport::MSAA(msaa_mode));
 	const int ssaa_mode = GLOBAL_GET("rendering/anti_aliasing/quality/screen_space_aa");
-	viewport->set_screen_space_aa(fsr_3_1 ? Viewport::SCREEN_SPACE_AA_DISABLED : Viewport::ScreenSpaceAA(ssaa_mode));
+	viewport->set_screen_space_aa(Viewport::ScreenSpaceAA(ssaa_mode));
 	const bool use_taa = GLOBAL_GET("rendering/anti_aliasing/quality/use_taa");
-	viewport->set_use_taa(!fsr_3_1 && use_taa);
+	viewport->set_use_taa(use_taa);
 
 	const bool transparent_background = GLOBAL_GET("rendering/viewport/transparent_background");
 	viewport->set_transparent_background(transparent_background);
@@ -3745,11 +3736,9 @@ void Node3DEditorViewport::_notification(int p_what) {
 				text += vformat(TTR("Objects: %d"), viewport->get_render_info(Viewport::RENDER_INFO_TYPE_VISIBLE, Viewport::RENDER_INFO_OBJECTS_IN_FRAME)) + "\n";
 				text += vformat(TTR("Primitives: %d"), viewport->get_render_info(Viewport::RENDER_INFO_TYPE_VISIBLE, Viewport::RENDER_INFO_PRIMITIVES_IN_FRAME)) + "\n";
 				text += vformat(TTR("Draw Calls: %d"), viewport->get_render_info(Viewport::RENDER_INFO_TYPE_VISIBLE, Viewport::RENDER_INFO_DRAW_CALLS_IN_FRAME));
-#ifdef MODULE_GODOT_FSR_ENABLED
-				if (viewport->get_scaling_3d_mode() == Viewport::SCALING_3D_MODE_FSR2) {
-					text += "\n" + GetFsrDiagnostics(viewport);
+				if (TemporalUpscaler::provider && TemporalUpscaler::provider->diagnostics) {
+					text += "\n" + TemporalUpscaler::provider->diagnostics(viewport);
 				}
-#endif
 
 				info_label->set_text(text);
 			}

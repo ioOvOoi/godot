@@ -30,7 +30,11 @@
 
 #include "rendering_device_driver_vulkan.h"
 
+#include "modules/modules_enabled.gen.h" // For beaver_render_pipeline.
+
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 #include "beaver_render_pipeline/PresentDepth.h"
+#endif
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -3477,9 +3481,11 @@ Error RenderingDeviceDriverVulkan::command_queue_execute_and_present(CommandQueu
 				swap_chain->unconfirmed = 0;
 				swap_chain->report_depth = false;
 			}
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 			if (swap_chain->main_window && swap_chain->present_wait && !swap_chain->report_depth) {
 				BeaverPresentDepth::Store(-1);
 			}
+#endif
 			if (trace_present) {
 				print_line(vformat("BR_PRESENT chain=%d submitted=%d result=%d", uint64_t(swap_chain->vk_swapchain), swap_chain->pending_id, results[i]));
 			}
@@ -3767,9 +3773,11 @@ bool RenderingDeviceDriverVulkan::_determine_swap_chain_format(RenderingContextD
 }
 
 void RenderingDeviceDriverVulkan::_swap_chain_release(SwapChain *swap_chain) {
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 	if (swap_chain->main_window) {
 		BeaverPresentDepth::Store(-1);
 	}
+#endif
 	swap_chain->present_wait = false;
 	swap_chain->present_id = 0;
 	swap_chain->pending_id = 0;
@@ -4209,9 +4217,11 @@ RDD::FramebufferID RenderingDeviceDriverVulkan::swap_chain_acquire_framebuffer(C
 			swap_chain->present_wait = false;
 			depth = -1;
 		}
+#if defined(MODULE_BEAVER_RENDER_PIPELINE_ENABLED)
 		if (swap_chain->report_depth) {
 			BeaverPresentDepth::Store(depth);
 		}
+#endif
 		if (trace_present) {
 			const uint64_t now = OS::get_singleton()->get_ticks_usec();
 			print_line(vformat("BR_PRESENT chain=%d id=%d wait=%d last_result=%d depth=%d wait_us=%d latest_age_us=%d", uint64_t(swap_chain->vk_swapchain), probe_id, latest, result, depth, now - start, now - swap_chain->submitted_usec));
