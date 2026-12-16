@@ -1,5 +1,7 @@
 # 从 Windows 入口追到 Vulkan 呈现并固定配套模块与构建方法
 
+不透明材质的间接光接入见 [Forward+ 全局光缓冲接口](GiBuffers.md)。
+
 ## 问题与触发条件
 
 上一轮的可执行文件来自临时补丁树，版本戳仍是官方基线。仅凭文件名无法判断编辑器是否含有新接口，也容易误用游戏目录下的旧模块。
@@ -35,6 +37,9 @@ flowchart TD
     N6 -->|提交相机| N7
     N7 -->|经场景渲染接口分发| N8
     N8 -->|访问本视口附件| N9
+    N8 -->|不透明绘制前分配间接光目标| GiAllocation["新增 · GI::allocate_gi_buffers"]:::a
+    GiAllocation -->|按视图分配| N9
+    N8 -->|按标志调用 GI 提供者| GiEffect["修改 · CompositorEffect"]:::m
     N8 -->|屏幕空间效果| N10
     N8 -->|颜色| N11
     N8 -->|提交时域输入| N16["新增 · TemporalUpscaler"]:::a
