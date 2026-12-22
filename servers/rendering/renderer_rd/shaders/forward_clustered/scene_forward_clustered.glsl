@@ -2067,47 +2067,96 @@ void fragment_shader(in SceneData scene_data) {
 	}
 
 	if (!sc_use_forward_gi() && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_GI_BUFFERS)) { //use GI buffers
+		vec4 buffer_ambient;
+		vec4 buffer_reflection;
 
-		vec2 coord;
-
-		if (implementation_data.gi_upscale_for_msaa) {
-			vec2 base_coord = screen_uv;
-			vec2 closest_coord = base_coord;
-			ivec2 pixel = ivec2(gl_FragCoord.xy);
-			ivec2 last_pixel = ivec2(round(1.0 / scene_data.screen_pixel_size)) - 1;
-#ifdef USE_MULTIVIEW
-			float closest_ang = dot(indirect_normal, normalize(texelFetch(sampler2DArray(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), ivec3(pixel, ViewIndex), 0).xyz * 2.0 - 1.0));
-#else // USE_MULTIVIEW
-			float closest_ang = dot(indirect_normal, normalize(texelFetch(sampler2D(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), pixel, 0).xyz * 2.0 - 1.0));
-#endif // USE_MULTIVIEW
-
+		if (implementation_data.gi_half_size && !implementation_data.gi_upscale_for_msaa) {
+			// 半分辨率 GI 纹素 hp 由全分辨率像素 hp * 2 计算（与 gi.glsl 的 sc_half_res 一致）。
+			// 直接双线性会把天空或跨深度断层的零置信度纹素混进前景轮廓，这里按深度与法线重新加权 2x2 邻域。
+			// depth_buffer 是预处理后复制的当帧深度副本（binding 24）。
+			ivec2 active_size = ivec2(round(1.0 / scene_data.screen_pixel_size));
+			ivec2 half_size = textureSize(multiviewSampler(ambient_buffer, SAMPLER_NEAREST_CLAMP), 0).xy;
+			vec2 half_pos = screen_uv * vec2(half_size) - 0.5;
+			ivec2 base_half = ivec2(floor(half_pos));
+			vec2 f = half_pos - vec2(base_half);
+			float center_z = -vertex.z;
+			vec4 amb_sum = vec4(0.0);
+			vec4 ref_sum = vec4(0.0);
+			float w_amb_rgb = 0.0;
+			float w_ref_rgb = 0.0;
+			float w_geom_sum = 0.0;
 			for (int i = 0; i < 4; i++) {
-				const vec2 neighbors[4] = vec2[](vec2(-1, 0), vec2(1, 0), vec2(0, -1), vec2(0, 1));
-				ivec2 neighbor = clamp(pixel + ivec2(neighbors[i]), ivec2(0), last_pixel);
-#ifdef USE_MULTIVIEW
-				float neighbor_ang = dot(indirect_normal, normalize(texelFetch(sampler2DArray(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), ivec3(neighbor, ViewIndex), 0).xyz * 2.0 - 1.0));
-#else // USE_MULTIVIEW
-				float neighbor_ang = dot(indirect_normal, normalize(texelFetch(sampler2D(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), neighbor, 0).xyz * 2.0 - 1.0));
-#endif // USE_MULTIVIEW
-				if (neighbor_ang > closest_ang) {
-					closest_ang = neighbor_ang;
-					closest_coord = (vec2(neighbor) + 0.5) * scene_data.screen_pixel_size;
+				ivec2 offset = ivec2(i & 1, i >> 1);
+				ivec2 hp = clamp(base_half + offset, ivec2(0), half_size - 1);
+				ivec2 fp = min(hp * 2, active_size - 1);
+				float raw_d = texelFetch(multiviewSampler(depth_buffer, SAMPLER_NEAREST_CLAMP), multiview_uv(fp), 0).r;
+				if (raw_d <= 0.0) {
+					continue; // 反向 Z 下 0 为天空，不参与插值。
 				}
+				vec4 tap_view = inv_projection_matrix * vec4((vec2(fp) + 0.5) * scene_data.screen_pixel_size * 2.0 - 1.0, raw_d, 1.0);
+				float tap_z = -tap_view.z / tap_view.w;
+				vec3 tap_n = normalize(normal_roughness_compatibility(texelFetch(multiviewSampler(normal_roughness_buffer, SAMPLER_NEAREST_CLAMP), multiview_uv(fp), 0)).xyz * 2.0 - 1.0);
+				vec2 bw = mix(1.0 - f, f, vec2(offset));
+				float wg = bw.x * bw.y * pow(max(dot(indirect_normal, tap_n), 0.0), 16.0) * exp(-abs(center_z - tap_z) / (0.05 * max(center_z, 0.01) + 0.001));
+				if (wg <= 1e-6) {
+					continue;
+				}
+				vec4 tap_amb = texelFetch(multiviewSampler(ambient_buffer, SAMPLER_NEAREST_CLAMP), multiview_uv(hp), 0);
+				vec4 tap_ref = texelFetch(multiviewSampler(reflection_buffer, SAMPLER_NEAREST_CLAMP), multiview_uv(hp), 0);
+				// 颜色按几何权重乘置信度归一化，置信度只按几何权重归一化，零覆盖纹素不会把轮廓压暗到 0.25C。
+				amb_sum += vec4(tap_amb.rgb * tap_amb.a, tap_amb.a) * wg;
+				ref_sum += vec4(tap_ref.rgb * tap_ref.a, tap_ref.a) * wg;
+				w_amb_rgb += wg * tap_amb.a;
+				w_ref_rgb += wg * tap_ref.a;
+				w_geom_sum += wg;
+			}
+			if (w_geom_sum > 1e-5) {
+				buffer_ambient = vec4(w_amb_rgb > 1e-5 ? amb_sum.rgb / w_amb_rgb : vec3(0.0), amb_sum.a / w_geom_sum);
+				buffer_reflection = vec4(w_ref_rgb > 1e-5 ? ref_sum.rgb / w_ref_rgb : vec3(0.0), ref_sum.a / w_geom_sum);
+			} else {
+				buffer_ambient = textureLod(multiviewSampler(ambient_buffer, SAMPLER_LINEAR_CLAMP), multiview_uv(screen_uv), 0.0);
+				buffer_reflection = textureLod(multiviewSampler(reflection_buffer, SAMPLER_LINEAR_CLAMP), multiview_uv(screen_uv), 0.0);
+			}
+		} else {
+			vec2 coord;
+			if (implementation_data.gi_upscale_for_msaa) {
+				vec2 base_coord = screen_uv;
+				vec2 closest_coord = base_coord;
+				ivec2 pixel = ivec2(gl_FragCoord.xy);
+				ivec2 last_pixel = ivec2(round(1.0 / scene_data.screen_pixel_size)) - 1;
+#ifdef USE_MULTIVIEW
+				float closest_ang = dot(indirect_normal, normalize(texelFetch(sampler2DArray(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), ivec3(pixel, ViewIndex), 0).xyz * 2.0 - 1.0));
+#else // USE_MULTIVIEW
+				float closest_ang = dot(indirect_normal, normalize(texelFetch(sampler2D(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), pixel, 0).xyz * 2.0 - 1.0));
+#endif // USE_MULTIVIEW
+
+				for (int i = 0; i < 4; i++) {
+					const vec2 neighbors[4] = vec2[](vec2(-1, 0), vec2(1, 0), vec2(0, -1), vec2(0, 1));
+					ivec2 neighbor = clamp(pixel + ivec2(neighbors[i]), ivec2(0), last_pixel);
+#ifdef USE_MULTIVIEW
+					float neighbor_ang = dot(indirect_normal, normalize(texelFetch(sampler2DArray(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), ivec3(neighbor, ViewIndex), 0).xyz * 2.0 - 1.0));
+#else // USE_MULTIVIEW
+					float neighbor_ang = dot(indirect_normal, normalize(texelFetch(sampler2D(normal_roughness_buffer, SAMPLER_LINEAR_CLAMP), neighbor, 0).xyz * 2.0 - 1.0));
+#endif // USE_MULTIVIEW
+					if (neighbor_ang > closest_ang) {
+						closest_ang = neighbor_ang;
+						closest_coord = (vec2(neighbor) + 0.5) * scene_data.screen_pixel_size;
+					}
+				}
+
+				coord = closest_coord;
+			} else {
+				coord = screen_uv;
 			}
 
-			coord = closest_coord;
-
-		} else {
-			coord = screen_uv;
-		}
-
 #ifdef USE_MULTIVIEW
-		vec4 buffer_ambient = textureLod(sampler2DArray(ambient_buffer, SAMPLER_LINEAR_CLAMP), vec3(coord, ViewIndex), 0.0);
-		vec4 buffer_reflection = textureLod(sampler2DArray(reflection_buffer, SAMPLER_LINEAR_CLAMP), vec3(coord, ViewIndex), 0.0);
+			buffer_ambient = textureLod(sampler2DArray(ambient_buffer, SAMPLER_LINEAR_CLAMP), vec3(coord, ViewIndex), 0.0);
+			buffer_reflection = textureLod(sampler2DArray(reflection_buffer, SAMPLER_LINEAR_CLAMP), vec3(coord, ViewIndex), 0.0);
 #else // USE_MULTIVIEW
-		vec4 buffer_ambient = textureLod(sampler2D(ambient_buffer, SAMPLER_LINEAR_CLAMP), coord, 0.0);
-		vec4 buffer_reflection = textureLod(sampler2D(reflection_buffer, SAMPLER_LINEAR_CLAMP), coord, 0.0);
+			buffer_ambient = textureLod(sampler2D(ambient_buffer, SAMPLER_LINEAR_CLAMP), coord, 0.0);
+			buffer_reflection = textureLod(sampler2D(reflection_buffer, SAMPLER_LINEAR_CLAMP), coord, 0.0);
 #endif // USE_MULTIVIEW
+		}
 
 		ambient_light = mix(ambient_light, buffer_ambient.rgb, buffer_ambient.a);
 		indirect_specular_light = mix(indirect_specular_light, buffer_reflection.rgb, buffer_reflection.a);

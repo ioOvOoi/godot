@@ -1,6 +1,6 @@
 # 从 Windows 入口追到 Vulkan 呈现并固定配套模块与构建方法
 
-不透明材质的间接光接入见 [Forward+ 全局光缓冲接口](GiBuffers.md)。
+不透明材质的间接光接入见 [Forward+ 全局光缓冲接口](GiBuffers.md)，半分辨率双边升采样与阴影并行调度见 [半分辨率全局光照双边升采样与阴影并行计算窗口](GiHalfResParallel.md)。
 
 ## 问题与触发条件
 

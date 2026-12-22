@@ -295,7 +295,7 @@ bool RendererSceneRenderRD::_has_compositor_effect(RSE::CompositorEffectCallback
 	return effects.size() > 0;
 }
 
-void RendererSceneRenderRD::_process_compositor_effects(RSE::CompositorEffectCallbackType p_callback_type, const RenderDataRD *p_render_data, bool p_skip_gi_providers) {
+void RendererSceneRenderRD::_process_compositor_effects(RSE::CompositorEffectCallbackType p_callback_type, const RenderDataRD *p_render_data, bool p_skip_gi_providers, bool p_only_gi_providers) {
 	RendererCompositorStorage *comp_storage = RendererCompositorStorage::get_singleton();
 
 	if (p_render_data->compositor.is_null()) {
@@ -311,7 +311,8 @@ void RendererSceneRenderRD::_process_compositor_effects(RSE::CompositorEffectCal
 	Vector<RID> re_rids = comp_storage->compositor_get_compositor_effects(p_render_data->compositor, p_callback_type, true);
 
 	for (RID rid : re_rids) {
-		if (p_skip_gi_providers && comp_storage->compositor_effect_get_flag(rid, RSE::COMPOSITOR_EFFECT_FLAG_PROVIDES_GI_BUFFERS)) {
+		const bool provides_gi = comp_storage->compositor_effect_get_flag(rid, RSE::COMPOSITOR_EFFECT_FLAG_PROVIDES_GI_BUFFERS);
+		if ((p_skip_gi_providers && provides_gi) || (p_only_gi_providers && !provides_gi)) {
 			continue;
 		}
 		Callable callback = comp_storage->compositor_effect_get_callback(rid);
