@@ -1825,6 +1825,7 @@ void fragment_shader(in SceneData scene_data) {
 /// GI ///
 #if !defined(MODE_RENDER_DEPTH) && !defined(MODE_UNSHADED)
 #ifndef AMBIENT_LIGHT_DISABLED
+	float gi_reflection_confidence = 0.0;
 #ifdef USE_LIGHTMAP
 
 	//lightmap
@@ -2160,6 +2161,7 @@ void fragment_shader(in SceneData scene_data) {
 
 		ambient_light = mix(ambient_light, buffer_ambient.rgb, buffer_ambient.a);
 		indirect_specular_light = mix(indirect_specular_light, buffer_reflection.rgb, buffer_reflection.a);
+		gi_reflection_confidence = clamp(buffer_reflection.a, 0.0, 1.0);
 	}
 #endif // !USE_LIGHTMAP
 
@@ -2255,6 +2257,7 @@ void fragment_shader(in SceneData scene_data) {
 
 		if (reflection_accum.a > 0.0) {
 			indirect_specular_light = reflection_accum.rgb;
+			gi_reflection_confidence *= 1.0 - clamp(reflection_accum.a, 0.0, 1.0);
 		}
 
 #ifdef LIGHT_CLEARCOAT_USED
@@ -2326,7 +2329,10 @@ void fragment_shader(in SceneData scene_data) {
 		// 10.0 is a magic number, it gives the intended effect in most scenarios.
 		// Low enough for occlusion, high enough for reaction to lights and shadows.
 		specular_occlusion = max(min(reflective_f * specular_occlusion * 10.0, 1.0), specular_occlusion);
-		indirect_specular_light *= specular_occlusion;
+		// rbgi/reflection 已包含真实几何遮挡，改用寒霜 Lagarde 基于 AO 与视角粗糙度的物理微遮挡，避免暗室反射明亮门窗时被低漫反射亮度二次误杀。
+		float so_ndotv = clamp(dot(normal, view), 0.0001, 1.0);
+		float lagarde_so = clamp(pow(so_ndotv + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+		indirect_specular_light *= mix(specular_occlusion, lagarde_so, gi_reflection_confidence);
 #endif // BENT_NORMAL_MAP_USED
 #endif // SPECULAR_OCCLUSION_DISABLED
 		ambient_light *= albedo.rgb;
