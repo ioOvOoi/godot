@@ -741,11 +741,18 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 	}
 
 	scene_state.ubo.gi_upscale_for_msaa = false;
+	scene_state.ubo.gi_half_size = 0;
 	scene_state.ubo.volumetric_fog_enabled = false;
 
 	if (rd.is_valid()) {
 		if (rd->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED) {
 			scene_state.ubo.gi_upscale_for_msaa = true;
+		}
+		if (p_opaque_render_buffers && rd->has_custom_data(RB_SCOPE_GI) && rd->has_texture(RB_SCOPE_BUFFERS, RB_TEX_BACK_DEPTH)) {
+			Ref<RendererRD::GI::RenderBuffersGI> rbgi = rd->get_custom_data(RB_SCOPE_GI);
+			if (rbgi.is_valid() && rbgi->using_half_size_gi) {
+				scene_state.ubo.gi_half_size = 1;
+			}
 		}
 
 		if (rd->has_custom_data(RB_SCOPE_FOG)) {
@@ -1586,7 +1593,7 @@ void RenderForwardClustered::_copy_framebuffer_to_ss_effects(Ref<RenderSceneBuff
 	ss_effects->copy_internal_texture_to_last_frame(p_render_buffers, *copy_effects);
 }
 
-void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, bool p_use_ssao, bool p_use_ssil, bool p_use_ssr, bool p_use_sscs, bool p_use_gi, const RID *p_normal_roughness_slices, const RID *p_voxel_gi_buffer_slices) {
+void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, bool p_use_ssao, bool p_use_ssil, bool p_use_ssr, bool p_use_sscs, bool p_use_gi, bool p_use_gi_provider, const RID *p_normal_roughness_slices, const RID *p_voxel_gi_buffer_slices) {
 	// Render shadows while GI is rendering, due to how barriers are handled, this should happen at the same time
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
@@ -1659,7 +1666,8 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 	// Render GI
 
 	bool render_shadows = p_render_data->directional_shadows.size() || p_render_data->shadows.size();
-	bool render_gi = rb.is_valid() && p_use_gi;
+	// 外部 GI 提供者与 SDFGI/VoxelGI 互斥（见 _render_scene），共用同一个阴影并行窗口。
+	bool render_gi = rb.is_valid() && (p_use_gi || p_use_gi_provider);
 
 	if (render_shadows && render_gi) {
 		RENDER_TIMESTAMP("Render GI + Render Directional/SpotLight Shadows (Parallel)");
@@ -1685,7 +1693,10 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 		_render_shadow_process();
 	}
 
-	if (render_gi) {
+	if (render_gi && p_use_gi_provider) {
+		// 在阴影光栅录制与提交之间发出计算，RenderingDeviceGraph 可以把两者排到同一层并行。
+		_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE, p_render_data, false, true);
+	} else if (render_gi) {
 		gi.process_gi(rb, p_normal_roughness_slices, p_voxel_gi_buffer_slices, p_render_data->environment, p_render_data->scene_data->view_count, p_render_data->scene_data->view_projection, p_render_data->scene_data->view_eye_offset, p_render_data->scene_data->cam_transform, *p_render_data->voxel_gi_instances);
 	}
 
@@ -2228,8 +2239,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	bool debug_voxelgis = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_ALBEDO || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_LIGHTING || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_EMISSION;
 	bool debug_sdfgi_probes = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_SDFGI_PROBES;
-	// 提供者需要当帧法线与粗糙度，即使项目关闭了常规深度预处理。
-	bool force_depth_pre_pass = scene_state.used_opaque_stencil || using_ssao || using_ssr || using_sscs || using_ssil || ce_provides_gi_buffers;
+	// 提供者与半分辨率双边升采样都需要当帧深度与法线粗糙度，即使项目关闭了常规深度预处理。
+	bool force_depth_pre_pass = scene_state.used_opaque_stencil || using_ssao || using_ssr || using_sscs || using_ssil || using_opaque_gi;
 	bool depth_pre_pass = (force_depth_pre_pass || scene_shader.depth_prepass_enabled) && depth_framebuffer.is_valid();
 
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;
@@ -2293,7 +2304,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 
 		RENDER_TIMESTAMP("Process Pre Opaque Compositor Effects");
-		_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE, p_render_data, ce_skip_gi_providers);
+		// GI 提供者改到 _pre_opaque_render 的阴影并行窗口里调度，这里只跑其余 PRE_OPAQUE 效果。
+		_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE, p_render_data, ce_skip_gi_providers || ce_provides_gi_buffers);
 	}
 
 	RID normal_roughness_views[RendererSceneRender::MAX_RENDER_VIEWS];
@@ -2321,7 +2333,16 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		rb->clear_context(SNAME("rb_sslf"));
 		rb->clear_context(SNAME("taa"));
 	}
-	_pre_opaque_render(p_render_data, using_ssao, using_ssil, using_ssr, using_sscs, using_sdfgi || using_voxelgi, normal_roughness_views, voxel_gi_views);
+	_pre_opaque_render(p_render_data, using_ssao, using_ssil, using_ssr, using_sscs, using_sdfgi || using_voxelgi, ce_provides_gi_buffers, normal_roughness_views, voxel_gi_views);
+
+	if (!use_msaa && depth_pre_pass && using_opaque_gi && rb->has_custom_data(RB_SCOPE_GI)) {
+		Ref<RendererRD::GI::RenderBuffersGI> rbgi = rb->get_custom_data(RB_SCOPE_GI);
+		if (rbgi.is_valid() && rbgi->using_half_size_gi) {
+			// 不透明通道把深度挂作读写附件，半分辨率双边升采样需要从预处理后的深度副本（binding 24）读取邻域深度。
+			_render_buffers_ensure_depth_texture(p_render_data);
+			_render_buffers_copy_depth_texture(p_render_data);
+		}
+	}
 
 	if (current_cluster_builder) {
 		base_specialization.cluster_has_area_light = current_cluster_builder->get_cluster_count_by_type(ClusterBuilderRD::ELEMENT_TYPE_AREA_LIGHT) != 0;
