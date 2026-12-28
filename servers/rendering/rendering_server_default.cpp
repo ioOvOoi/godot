@@ -297,6 +297,14 @@ void RenderingServerDefault::finish() {
 			server_task_id = WorkerThreadPool::INVALID_TASK_ID;
 		}
 		server_thread = Thread::MAIN_ID;
+
+#ifdef RD_ENABLED
+		// 渲染线程已退出。与 _assign_mt_ids() 成对，主线程必须在显示服务销毁设备前接回所有权。
+		RenderingDevice *rd = RenderingDevice::get_singleton();
+		if (rd) {
+			rd->make_current();
+		}
+#endif // RD_ENABLED
 	} else {
 		_finish();
 	}
